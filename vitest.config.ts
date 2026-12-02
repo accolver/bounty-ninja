@@ -13,6 +13,8 @@ export default defineConfig({
 		],
 		exclude: ['src/tests/e2e/**', 'node_modules/**'],
 		environment: 'jsdom',
+		// Wire-budget tests hash tens of MB and can exceed 5s on loaded CI runners.
+		testTimeout: 20_000,
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'json-summary'],
