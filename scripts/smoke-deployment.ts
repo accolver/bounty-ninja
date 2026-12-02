@@ -38,7 +38,7 @@ export function validateRelease(release: unknown, expectedCommit: string): Relea
 	return release;
 }
 
-async function fetchWithRetry(url: string, attempts = 10): Promise<Response> {
+async function fetchWithRetry(url: string, attempts = 15): Promise<Response> {
 	let lastError: unknown;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
 		try {

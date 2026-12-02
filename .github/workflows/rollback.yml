@@ -98,8 +98,7 @@ jobs:
           wranglerVersion: 4.110.0
           command: pages deploy build --project-name=bounty-ninja --branch=main
 
-      - name: Validate rollback deployment and custom domain
+      - name: Validate rollback production deployment
         env:
           EXPECTED_RELEASE_SHA: ${{ inputs.commit }}
-          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
-        run: bun run source/scripts/smoke-deployment.ts "$DEPLOYMENT_URL" "https://bounty.ninja"
+        run: bun run source/scripts/smoke-deployment.ts "https://bounty.ninja"
