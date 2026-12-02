@@ -33,7 +33,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Audit production dependencies
-        run: bun audit --production
+        run: bun run audit:production
 
       - name: Lint
         run: bun run lint
