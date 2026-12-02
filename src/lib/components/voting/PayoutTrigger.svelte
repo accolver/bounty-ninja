@@ -64,7 +64,7 @@
 		);
 		if (!pubkey || operation) return;
 		let current = true;
-		void paymentJournal.listPending().then((pending) => {
+		void paymentJournal.listPendingForAccount(pubkey).then((pending) => {
 			if (!current || accountState.pubkey !== pubkey || bountyAddress !== address || operation)
 				return;
 			const existing = pending.find(
@@ -103,7 +103,8 @@
 			mintUrl: pledge.mintUrl,
 			amount: pledge.amount,
 			requiresWalletHandoff: false,
-			targetPaymentPubkey: winningSolution.paymentPubkey
+			targetPaymentPubkey: winningSolution.paymentPubkey,
+			accountPubkey: accountState.pubkey ?? undefined
 		});
 		operation = await paymentJournal.transition(operation.id, 'awaiting-wallet');
 	}

@@ -188,7 +188,7 @@ test.describe('Hermetic bounty lifecycle under claim policy 2', () => {
 		await services.spend(source.token);
 		await login(page, 'pledger', detailUrl(dTag));
 		await page.getByRole('button', { name: 'Reclaim and retract pledge' }).click();
-		await page.getByRole('button', { name: 'Verify Revert and retract' }).click();
+		await page.getByRole('button', { name: 'Verify spent and retract' }).click();
 		await expect.poll(async () => (await services.events(RETRACTION_KIND)).length).toBe(1);
 		const [retraction] = await services.events(RETRACTION_KIND);
 		expect(retraction.pubkey).toBe(TEST_PUBKEYS.pledger);

@@ -27,6 +27,7 @@ vi.mock('$lib/nostr/signer.svelte', () => ({
 vi.mock('$lib/cashu/payment-journal', () => ({
 	paymentJournal: {
 		listPending: mocks.listPending,
+		listPendingForAccount: mocks.listPending,
 		create: mocks.create,
 		transition: mocks.transition
 	}

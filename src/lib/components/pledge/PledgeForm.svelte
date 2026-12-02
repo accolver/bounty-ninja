@@ -62,7 +62,10 @@
 	let operation = $state<PaymentOperationRecord | null>(null);
 
 	onMount(async () => {
-		const pending = await paymentJournal.listPending();
+		const pubkey = accountState.pubkey;
+		const pending = pubkey
+			? await paymentJournal.listPendingForAccount(pubkey)
+			: await paymentJournal.listPending();
 		const existing = pending.find(
 			(item) => item.intent.kind === 'pledge' && item.intent.bountyAddress === bountyAddress
 		);
@@ -241,7 +244,8 @@
 					requiresWalletHandoff: false,
 					targetPaymentPubkey: verified.paymentPubkey,
 					bountyAddress,
-					eventContent: message.trim() || undefined
+					eventContent: message.trim() || undefined,
+					accountPubkey: accountState.pubkey ?? undefined
 				},
 				undefined,
 				{ recovery: { token: tokenInput.trim() } }

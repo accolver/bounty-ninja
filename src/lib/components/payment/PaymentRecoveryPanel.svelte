@@ -15,7 +15,9 @@
 
 	async function refresh() {
 		try {
-			operations = await paymentJournal.listPending();
+			operations = accountState.pubkey
+				? await paymentJournal.listPendingForAccount(accountState.pubkey)
+				: [];
 		} catch {
 			toastStore.error('Payment recovery data could not be loaded');
 		} finally {

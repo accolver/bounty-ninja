@@ -30,6 +30,8 @@ export interface PaymentOperationIntent {
 	targetPaymentPubkey?: string;
 	bountyAddress?: string;
 	eventContent?: string;
+	/** Nostr account that initiated the operation; scopes recovery to that account. */
+	accountPubkey?: string;
 }
 
 export interface PaymentOperationRecovery {
@@ -115,6 +117,9 @@ function validateIntent(intent: PaymentOperationIntent): void {
 	const mint = new URL(intent.mintUrl);
 	if (mint.protocol !== 'https:' && mint.hostname !== 'localhost') {
 		throw new Error('Payment operation mint must use HTTPS');
+	}
+	if (intent.accountPubkey !== undefined && !/^[0-9a-f]{64}$/i.test(intent.accountPubkey)) {
+		throw new Error('Payment operation account must be a valid public key');
 	}
 }
 
@@ -218,6 +223,25 @@ export class PaymentOperationJournal {
 		return records
 			.filter((record) => !TERMINAL_STATUSES.has(record.status))
 			.sort((left, right) => left.updatedAt - right.updatedAt || left.id.localeCompare(right.id));
+	}
+
+	/**
+	 * Pending operations scoped to the initiating Nostr account.
+	 *
+	 * Records created before account scoping have no `accountPubkey`; those are
+	 * returned as legacy so existing recovery is preserved across upgrades.
+	 * Components must still compare any signed event's pubkey to the active
+	 * account before republishing.
+	 */
+	async listPendingForAccount(accountPubkey: string): Promise<PaymentOperationRecord[]> {
+		if (!/^[0-9a-f]{64}$/i.test(accountPubkey)) {
+			throw new Error('A valid account public key is required to list payments');
+		}
+		const pending = await this.listPending();
+		return pending.filter(
+			(record) =>
+				record.intent.accountPubkey === undefined || record.intent.accountPubkey === accountPubkey
+		);
 	}
 
 	async transition(

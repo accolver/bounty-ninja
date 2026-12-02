@@ -29,8 +29,12 @@
 	let error = $state('');
 
 	onMount(async () => {
+		const pubkey = accountState.pubkey;
+		const pending = pubkey
+			? await paymentJournal.listPendingForAccount(pubkey)
+			: await paymentJournal.listPending();
 		operation =
-			(await paymentJournal.listPending()).find(
+			pending.find(
 				(item) => item.intent.kind === 'reclaim' && item.intent.sourceEventIds.includes(pledge.id)
 			) ?? null;
 		if (operation) confirming = true;
@@ -46,7 +50,8 @@
 				mintUrl: pledge.mintUrl,
 				amount: pledge.amount,
 				requiresWalletHandoff: false,
-				targetPaymentPubkey: pledge.paymentPubkey ?? undefined
+				targetPaymentPubkey: pledge.paymentPubkey ?? undefined,
+				accountPubkey: accountState.pubkey ?? undefined
 			});
 			operation = await paymentJournal.transition(operation.id, 'awaiting-wallet');
 		}
@@ -77,7 +82,7 @@
 						type: 'pledge',
 						pledgeEventId: pledge.id,
 						creatorPubkey,
-						reason: 'Source token reclaimed with Minibits Revert'
+						reason: 'Pledge source proofs spent; reclaim not independently verified'
 					})
 				);
 				operation = await paymentJournal.transition(operation.id, 'event-signed', { signedEvent });
@@ -138,7 +143,7 @@
 					? 'Checking mint...'
 					: operation?.signedEvent
 						? 'Retry exact retraction'
-						: 'Verify Revert and retract'}</Button
+						: 'Verify spent and retract'}</Button
 			>
 		</div>
 	</div>

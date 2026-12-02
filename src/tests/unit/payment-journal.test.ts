@@ -176,6 +176,20 @@ describe('PaymentOperationJournal', () => {
 		expect((await journal.listPending()).map((record) => record.id)).toEqual(['b']);
 	});
 
+	it('scopes pending operations to the initiating account while preserving legacy recovery', async () => {
+		const accountX = 'a'.repeat(64);
+		const accountY = 'b'.repeat(64);
+		await journal.create({ ...intent, accountPubkey: accountX }, 'owned-x');
+		await journal.create({ ...intent, accountPubkey: accountY }, 'owned-y');
+		await journal.create(intent, 'legacy');
+
+		const xIds = (await journal.listPendingForAccount(accountX)).map((record) => record.id).sort();
+		const yIds = (await journal.listPendingForAccount(accountY)).map((record) => record.id).sort();
+		expect(xIds).toEqual(['legacy', 'owned-x']);
+		expect(yIds).toEqual(['legacy', 'owned-y']);
+		await expect(journal.listPendingForAccount('not-a-key')).rejects.toThrow('valid account');
+	});
+
 	it('requires explicit acknowledgement and retains the terminal recovery record', async () => {
 		await journal.create(intent, 'operation-1');
 		const acknowledged = await journal.acknowledgeRecovery('operation-1');
@@ -201,6 +215,9 @@ describe('PaymentOperationJournal', () => {
 		).resolves.toMatchObject({ status: 'prepared' });
 		await expect(journal.create({ ...intent, kind: 'pledge', sourceEventIds: [] })).rejects.toThrow(
 			'valid bounty address'
+		);
+		await expect(journal.create({ ...intent, accountPubkey: 'not-a-key' })).rejects.toThrow(
+			'valid public key'
 		);
 	});
 
