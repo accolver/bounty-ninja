@@ -72,7 +72,38 @@ test.describe('Service worker offline cache and payment persistence', () => {
 
 		await context.setOffline(true);
 		await page.goto(`${url}?offline=1`);
-		await expect(page.getByRole('heading', { name: title })).toBeVisible();
+		const offlineHeading = page.getByRole('heading', { name: title });
+		try {
+			await expect(offlineHeading).toBeVisible({ timeout: 3000 });
+		} catch {
+			const diag = await page.evaluate(async () => {
+				const out: Record<string, unknown> = { body: document.body.innerText.slice(0, 600) };
+				try {
+					const db = await new Promise<IDBDatabase>((resolve, reject) => {
+						const request = indexedDB.open('nostr-idb');
+						request.onsuccess = () => resolve(request.result);
+						request.onerror = () => reject(request.error);
+					});
+					out.eventCount = await new Promise((resolve) => {
+						const count = db.transaction('events', 'readonly').objectStore('events').count();
+						count.onsuccess = () => resolve(count.result);
+					});
+					out.keys = await new Promise((resolve) => {
+						const keys = db.transaction('events', 'readonly').objectStore('events').getAllKeys();
+						keys.onsuccess = () => resolve(keys.result);
+					});
+					db.close();
+				} catch (error) {
+					out.dbError = String(error);
+				}
+				out.controller = navigator.serviceWorker.controller !== null;
+				try {
+					out.caches = await caches.keys();
+				} catch {}
+				return out;
+			});
+			throw new Error(`OFFLINE_DIAG ${JSON.stringify(diag)}`);
+		}
 		await expect(
 			page.getByText('Showing verified cached bounty data while relays reconnect.')
 		).toBeVisible();
