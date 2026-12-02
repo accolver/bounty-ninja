@@ -64,7 +64,15 @@ jobs:
         run: bun run check:bundle
 
       - name: Install Playwright browsers
-        run: bunx playwright install --with-deps chromium firefox webkit
+        run: |
+          for attempt in 1 2 3; do
+            if bunx playwright install --with-deps chromium firefox webkit; then
+              exit 0
+            fi
+            echo "Playwright browser install failed (attempt ${attempt}); retrying..." >&2
+            sleep $((attempt * 10))
+          done
+          exit 1
 
       - name: Hermetic end-to-end tests and production offline checks
         run: bun run test:e2e
