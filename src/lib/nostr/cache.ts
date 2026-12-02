@@ -18,6 +18,10 @@ let initPromise: Promise<void> | null = null;
 let insertSubscription: Subscription | null = null;
 let upkeepTimer: ReturnType<typeof setTimeout> | null = null;
 let cacheGeneration = 0;
+// Events inserted while the cache is still opening must not be lost; buffer
+// them until the public cache budget is ready, then persist.
+let cachePersistReady = false;
+const pendingPersist = new Set<NostrEvent>();
 
 const CACHE_VERSION = 1;
 const CACHE_READ_TIMEOUT_MS = 2_000;
@@ -92,6 +96,20 @@ function deleteDatabase(databaseName: string): Promise<void> {
  * Wires the cache to the EventStore so events are persisted and restored.
  */
 async function initializeCache(): Promise<void> {
+	cachePersistReady = false;
+	pendingPersist.clear();
+
+	// Subscribe before awaiting so events inserted while IndexedDB opens are
+	// captured instead of silently missing the cache write.
+	insertSubscription ??= eventStore.insert$.subscribe((event: NostrEvent) => {
+		if (!validateIncomingEvent(event).valid) return;
+		if (!cachePersistReady) {
+			if (pendingPersist.size < SECURITY_LIMITS.maxQueryEvents) pendingPersist.add(event);
+			return;
+		}
+		if (db) void persistEvent(event);
+	});
+
 	// Check cache version — clear on mismatch
 	const storedVersion = localStorage.getItem(CACHE_VERSION_KEY);
 	if (storedVersion && parseInt(storedVersion, 10) !== CACHE_VERSION) {
@@ -110,12 +128,9 @@ async function initializeCache(): Promise<void> {
 	await getPublicCacheBudget(db).maintain(null, getSavedEvictionConfig());
 	scheduleUpkeep(db, cacheGeneration);
 
-	// Subscribe to new events added to the store and persist them
-	insertSubscription ??= eventStore.insert$.subscribe((event: NostrEvent) => {
-		if (db && validateIncomingEvent(event).valid) {
-			void persistEvent(event);
-		}
-	});
+	cachePersistReady = true;
+	for (const event of pendingPersist) void persistEvent(event);
+	pendingPersist.clear();
 }
 
 export function initCache(): Promise<void> {
@@ -238,5 +253,7 @@ export async function clearAllCaches(): Promise<void> {
 	localStorage.removeItem(CACHE_VERSION_KEY);
 	insertSubscription?.unsubscribe();
 	insertSubscription = null;
+	cachePersistReady = false;
+	pendingPersist.clear();
 	initPromise = null;
 }
