@@ -57,8 +57,43 @@ async function fetchWithRetry(url: string, attempts = 15): Promise<Response> {
 	throw lastError instanceof Error ? lastError : new Error(`Unable to fetch ${url}`);
 }
 
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Wait until the origin reports the exact expected release. A Cloudflare Pages
+ * custom domain can serve the previous release (HTTP 200) for several minutes
+ * after a successful deploy, so a commit mismatch must be retried, not fatal.
+ */
+async function waitForRelease(
+	base: URL,
+	expectedCommit: string,
+	timeoutMs = 300_000
+): Promise<ReleaseMetadata> {
+	const deadline = Date.now() + timeoutMs;
+	let lastError: unknown;
+	for (;;) {
+		try {
+			const response = await fetch(new URL('/release.json', base).href, { redirect: 'follow' });
+			if (response.ok) return validateRelease(await response.json(), expectedCommit);
+			lastError = new Error(`/release.json returned HTTP ${response.status}`);
+		} catch (error) {
+			lastError = error;
+		}
+		if (Date.now() >= deadline) {
+			throw lastError instanceof Error
+				? lastError
+				: new Error(`${base.origin}: expected release ${expectedCommit} did not become live`);
+		}
+		await sleep(3_000);
+	}
+}
+
 async function smokeBaseUrl(baseUrl: string, expectedCommit: string): Promise<void> {
 	const base = new URL(baseUrl);
+	// Wait for propagation first so header/asset checks run against the release.
+	const release = await waitForRelease(base, expectedCommit);
 	const home = await fetchWithRetry(new URL('/', base).href);
 	const html = await home.text();
 	const headerErrors = validateHtmlHeaders(home.headers);
@@ -79,8 +114,6 @@ async function smokeBaseUrl(baseUrl: string, expectedCommit: string): Promise<vo
 	const workerErrors = validateServiceWorkerHeaders(serviceWorker.headers);
 	if (workerErrors.length > 0) throw new Error(`${base.origin}: ${workerErrors.join('; ')}`);
 
-	const releaseResponse = await fetchWithRetry(new URL('/release.json', base).href);
-	const release = validateRelease(await releaseResponse.json(), expectedCommit);
 	console.log(`PASS ${base.origin} release=${release.commit}`);
 }
 
