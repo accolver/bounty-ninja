@@ -19,6 +19,10 @@ vi.mock('$lib/stores/toast.svelte', () => ({
 import SolutionForm from '$lib/components/solution/SolutionForm.svelte';
 import { publishEvent } from '$lib/nostr/signer.svelte';
 
+// secp256k1 generator point x-coordinate: a public constant, not a secret.
+const GENERATOR_X = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+const TEST_PAYMENT_PUBKEY = `02${GENERATOR_X}`;
+
 let component: ReturnType<typeof mount> | undefined;
 
 function input(id: string, value: string) {
@@ -43,10 +47,7 @@ beforeEach(() => {
 	});
 	flushSync();
 	input('solution-description', 'A working solution');
-	input(
-		'solution-payment-key',
-		'0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-	);
+	input('solution-payment-key', TEST_PAYMENT_PUBKEY);
 });
 
 afterEach(async () => {
