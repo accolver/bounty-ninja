@@ -1,82 +1,92 @@
+<script module lang="ts">
+	export type PledgeRowStatus =
+		| 'verified'
+		| 'invalid'
+		| 'unavailable'
+		| 'pending'
+		| 'incomplete'
+		| 'inactive'
+		| 'retracted'
+		| 'released';
+</script>
+
 <script lang="ts">
 	import type { Pledge } from '$lib/bounty/types';
 	import SatAmount from '$lib/components/shared/SatAmount.svelte';
 	import TimeAgo from '$lib/components/shared/TimeAgo.svelte';
 	import ProfileLink from '$lib/components/shared/ProfileLink.svelte';
-	import { tokenValidator, type TokenVerificationStatus } from '$lib/cashu/token-validator.svelte';
-
-	import type { Payout } from '$lib/bounty/types';
 	import RetractPledgeButton from '$lib/components/pledge/RetractPledgeButton.svelte';
 	import { accountState } from '$lib/nostr/account.svelte';
 
 	const {
 		pledge,
-		payouts = [],
+		status = 'pending',
 		bountyAddress = '',
 		hasSolutions = false,
-		isRetracted = false,
 		isReleasePhase = false,
 		financialDataComplete = false
 	}: {
 		pledge: Pledge;
-		payouts?: Payout[];
+		status?: PledgeRowStatus;
 		bountyAddress?: string;
 		hasSolutions?: boolean;
-		isRetracted?: boolean;
 		isReleasePhase?: boolean;
 		financialDataComplete?: boolean;
 	} = $props();
 
 	const isPledgeAuthor = $derived(accountState.pubkey === pledge.pubkey);
 
-	/** Check if this exact pledge has a corresponding Kind 7304 payout event. */
-	const hasReleased = $derived(payouts.some((p) => p.sourcePledgeId === pledge.id));
-
-	// Trigger token verification reactively
-	$effect(() => {
-		if (pledge.cashuToken && pledge.mintUrl) {
-			tokenValidator.verify(pledge.cashuToken, pledge.mintUrl);
-		}
-	});
-
-	// Read verification status reactively
-	const verificationStatus: TokenVerificationStatus = $derived(
-		pledge.cashuToken ? tokenValidator.getStatus(pledge.cashuToken) : 'pending'
-	);
-
-	// Badge styling per status
+	// Status comes exclusively from the canonical financial projection in PledgeList.
 	const badgeConfig = $derived.by(() => {
-		switch (verificationStatus) {
+		switch (status) {
 			case 'verified':
 				return {
 					label: 'Verified',
 					classes: 'border border-success text-success bg-transparent',
-					ariaLabel: 'Token verified'
+					ariaLabel: 'Active pledge verified'
 				};
-			case 'unverified':
+			case 'unavailable':
 				return {
-					label: 'Unverified',
+					label: 'Unavailable',
 					classes: 'border border-warning text-warning bg-transparent',
-					ariaLabel: 'Token unverified'
+					ariaLabel: 'Pledge verification unavailable or stale'
 				};
 			case 'invalid':
 				return {
 					label: 'Invalid',
 					classes: 'border border-destructive text-destructive bg-transparent',
-					ariaLabel: 'Token invalid'
+					ariaLabel: 'Pledge invalid or conflicting'
 				};
-			case 'expired':
+			case 'retracted':
 				return {
-					label: 'Expired',
+					label: 'Retracted',
 					classes: 'border border-destructive text-destructive bg-transparent',
-					ariaLabel: 'Token expired'
+					ariaLabel: 'Pledge retracted'
+				};
+			case 'released':
+				return {
+					label: 'Released',
+					classes: 'border border-success text-success bg-transparent',
+					ariaLabel: 'Funds released to solver'
+				};
+			case 'incomplete':
+				return {
+					label: 'Incomplete data',
+					classes: 'border border-warning text-warning bg-transparent',
+					ariaLabel: 'Financial data incomplete — pledge unverified'
+				};
+			case 'inactive':
+				return {
+					label: 'Inactive',
+					classes: 'border-border text-muted-foreground bg-transparent',
+					ariaLabel: 'Pledge not active in trusted funding'
 				};
 			case 'pending':
 			default:
 				return {
-					label: 'Verifying...',
-					classes: 'bg-muted text-muted-foreground border-border',
-					ariaLabel: 'Token verification in progress'
+					label: 'Pending',
+					classes: 'bg-transparent text-muted-foreground border-border',
+					ariaLabel: 'Pledge verification pending'
 				};
 		}
 	});
@@ -86,23 +96,7 @@
 	<div class="flex items-center justify-between gap-2">
 		<ProfileLink pubkey={pledge.pubkey} />
 		<div class="flex items-center gap-2">
-			{#if isRetracted}
-				<span
-					class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-tight border-destructive text-destructive bg-transparent"
-					aria-label="Pledge retracted"
-					role="status"
-				>
-					Retracted
-				</span>
-			{:else if hasReleased}
-				<span
-					class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-tight border-success text-success bg-transparent"
-					aria-label="Funds released to solver"
-					role="status"
-				>
-					Released
-				</span>
-			{:else if isReleasePhase}
+			{#if isReleasePhase && status === 'verified'}
 				<span
 					class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-tight border-warning text-warning bg-transparent"
 					aria-label="Awaiting fund release"
@@ -129,7 +123,7 @@
 			<span></span>
 		{/if}
 		<div class="flex items-center gap-2">
-			{#if isPledgeAuthor && !isRetracted && !hasReleased && bountyAddress}
+			{#if isPledgeAuthor && status !== 'retracted' && status !== 'released' && bountyAddress}
 				<RetractPledgeButton {bountyAddress} {pledge} {hasSolutions} {financialDataComplete} />
 			{/if}
 			<TimeAgo timestamp={pledge.createdAt} />

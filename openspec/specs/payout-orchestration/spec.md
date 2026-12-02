@@ -2,19 +2,36 @@
 
 ### Requirement: Pledger-Controlled Manual Release
 
-After exactly one solution reaches validated consensus, each owner of an
-unreleased validated pledge SHALL release only that source pledge. The bounty
+New release starts SHALL be blocked under proof-claim policy version 2 while
+`PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`. Ordinary public pledge and payout
+claims cannot authorize consensus or settlement. Existing journal recovery and
+eligible exact-event retries SHALL be preserved without restoring authority.
+See `token-validation` and
+[Public Proof-Claim Authorization](../../../docs/PROOF-CLAIM-AUTHORIZATION.md).
+
+The manual release model requires exactly one solution with authorized consensus;
+each owner may release only their unreleased validated source pledge. The bounty
 creator has no authority over another pledger's proofs.
 
-#### Scenario: Release one source
+#### Scenario: Manual release model after reviewed authorization enablement
 
-- **WHEN** the pledger selects an unreleased source
+- **WHEN** a future reviewed authorization policy permits a new release and one
+  source has satisfied all financial prerequisites
 - **THEN** the application SHALL journal the intent before wallet handoff
 - **AND** instruct the pledger to redeem the exact source in the same Minibits
   wallet and create an exact-amount, no-locktime permanent P2PK token to the
   winner's declared payment key
-- **AND** verify every source proof is spent and every output proof is valid
-  before publication
+- **AND** preserve exact-source/output checks and journal safeguards
+- **AND** neither source spend nor output issuance SHALL establish the missing
+  claim authorization or confer settlement authority
+
+#### Scenario: Recovery under the current unavailable policy
+
+- **WHEN** an existing journal contains an exact signed payout event
+- **THEN** eligible retry SHALL reuse that event under payment-write, matching
+  signer, and journal checks without another wallet spend
+- **AND** unsigned release operations SHALL retain recovery data but SHALL NOT
+  continue into replacement-token creation or new event signing/publication
 
 #### Scenario: Manual limitation
 
@@ -25,10 +42,10 @@ creator has no authority over another pledger's proofs.
 
 ### Requirement: Source-Bound Payout Event
 
-MVP SHALL publish one Kind 73004 payout per source pledge. It SHALL include the
+The payout model is one Kind 7304 event per source pledge. It SHALL include the
 bounty address, exactly one winning solution reference, exactly one source
 pledge reference marked `source`, solver pubkey, amount, mint, token,
-	`['payment','cashu','<winner-compressed-key>']`, and client tag. The author SHALL own
+`['payment','cashu','<winner-compressed-key>']`, and client tag. The author SHALL own
 the source pledge.
 
 Duplicate sources, wrong authors, ambiguous winners, key redirection, wrong
@@ -36,16 +53,19 @@ mint/amount, unspent sources, and invalid output tokens SHALL not affect release
 progress or reputation. Payout outputs reused by any pledge or payout across
 bounties, including overlap with their own source pledge, SHALL be invalid.
 
-Source spend and payout spend are historical settlement evidence. Once an exact
-source-bound payout validates, later solver claim SHALL NOT regress release or
-completion. Spent source state alone SHALL never imply reclaim or publish a
-retraction, and SHALL retain no active authority without that settlement.
+Source spend and payout spend are historical state observations, not evidence of
+claim ownership or source-to-output authorization. Only a future reviewed binding
+could make an exact source-bound payout authoritative; ordinary public payouts
+currently confer no release, completion, or reputation value. Spent source state
+alone SHALL never imply reclaim or automatically publish a retraction.
 
 ### Requirement: Solver Claim
 
-The authenticated winning solver SHALL be able to copy the exact public payout
-token. The UI SHALL direct them to the backed-up Minibits wallet matching their
-solution payment key and SHALL not imply generic wallets can spend the lock.
+The solver-claim model directs the authenticated winner to the backed-up Minibits
+wallet matching their solution payment key to redeem the exact payout token.
+Generic wallets SHALL NOT be implied able to spend the lock. Under the current
+policy, ordinary public payouts cannot establish an authorized winner or payout;
+preserved wallet recovery material SHALL NOT be labeled verified settlement.
 
 Production release and reclaim writes SHALL remain disabled until the payment
 launch gates are evidenced and the enablement change is separately reviewed.

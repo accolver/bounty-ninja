@@ -496,7 +496,7 @@ describe('validateEventTags — Unknown kinds', () => {
 	});
 
 	it('passes validation for arbitrary unknown kind', () => {
-		const event = makeEvent(99999, [['random', 'tag']]);
+		const event = makeEvent(65000, [['random', 'tag']]);
 		const result = validateEventTags(event);
 		expect(result.valid).toBe(true);
 		expect(result.errors).toHaveLength(0);

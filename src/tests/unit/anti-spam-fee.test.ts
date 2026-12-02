@@ -138,8 +138,7 @@ describe('validateAntiSpamFee — insufficient amount', () => {
 
 		const result = await validateAntiSpamFee('cashuAzero', 10);
 		expect(result.valid).toBe(false);
-		expect(result.error).toContain('0 sats');
-		expect(result.error).toContain('10 sats');
+		expect(result.error).toBe('Invalid Cashu token — could not decode');
 	});
 
 	it('provides decoded tokenInfo even on insufficient amount', async () => {

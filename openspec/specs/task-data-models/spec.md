@@ -1,184 +1,113 @@
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Event Kind Constants
 
-The module at `src/lib/task/kinds.ts` SHALL export named constants for all
-five task-related Nostr event kinds. Each constant MUST be a `number` literal
-matching the protocol specification.
+`src/lib/bounty/kinds.ts` SHALL export these current protocol constants:
 
 ```typescript
-export const TASK_KIND = 37300;
-export const SOLUTION_KIND = 73001;
-export const PLEDGE_KIND = 73002;
+export const BOUNTY_KIND = 37300;
+export const SOLUTION_KIND = 7301;
+export const PLEDGE_KIND = 7302;
 export const VOTE_KIND = 1018;
-export const PAYOUT_KIND = 73004;
+export const PAYOUT_KIND = 7304;
+export const RETRACTION_KIND = 7305;
+export const REPUTATION_KIND = 7306;
 ```
-
-#### Scenario: Constants match protocol values
-
-- **WHEN** the module is imported
-- **THEN** `TASK_KIND` equals `37300`, `SOLUTION_KIND` equals `73001`,
-  `PLEDGE_KIND` equals `73002`, `VOTE_KIND` equals `1018`, and `PAYOUT_KIND`
-  equals `73004`
 
 #### Scenario: Constants are used as filter kinds
 
-- **WHEN** a Nostr `Filter` object is constructed with `kinds: [TASK_KIND]`
-- **THEN** the filter matches only Kind 37300 events
+- **WHEN** a Nostr filter uses `kinds: [PLEDGE_KIND, PAYOUT_KIND]`
+- **THEN** it SHALL query kinds 7302 and 7304
 
----
+### Requirement: Bounty Type Definitions
 
-### Requirement: Task Type Definitions
+`src/lib/bounty/types.ts` SHALL define the parsed bounty-domain models. Raw
+`event` fields SHALL use `NostrEvent` from `nostr-tools`. The exported
+`BountyStatus` union SHALL include `draft`, `open`, `in_review`,
+`consensus_reached`, `releasing`, `completed`, `expired`, and `cancelled`.
 
-The module at `src/lib/task/types.ts` SHALL export TypeScript interfaces for
-all parsed task event types. All interfaces MUST reference `NostrEvent` from
-`nostr-tools` (NOT from NDK or any other library). The `event` field on each
-interface MUST hold the raw `NostrEvent` for signature verification and relay
-publishing.
+- `Bounty` represents Kind 37300, including title, description, reward, tags,
+  deadline, mint, status, totals, and its raw event.
+- `BountySummary` is the list projection without the raw event or description.
+- `Pledge` represents Kind 7302, including `bountyAddress`, `amount`,
+  `cashuToken`, `mintUrl`, and nullable declared `paymentPubkey`.
+- `Solution` represents Kind 7301, including `bountyAddress`, description,
+  optional deliverable URL, and nullable declared `paymentPubkey`.
+- `Vote` represents Kind 1018, including `bountyAddress`, `solutionId`, choice,
+  and derived pledge amount/weight.
+- `Payout` represents Kind 7304, including `bountyAddress`, `solutionId`,
+  `solverPubkey`, amount, token, and nullable `paymentPubkey`, `sourcePledgeId`,
+  and `mintUrl`. Missing legacy binding fields SHALL NOT imply trusted settlement.
+- `BountyDetail` extends `Bounty` with `pledges`, `solutions`,
+  `votesBySolution`, `payouts`, and `creatorProfile`.
+- `Retraction` and `ReputationEvent` represent kinds 7305 and 7306. Their
+  `taskAddress` field is a retained internal name for the bounty address.
 
-The following types MUST be exported:
+The retained `submissionFee`, `antiSpamTokens`, and `antiSpamAmount` fields are
+legacy parsing compatibility, not a production fee requirement. New bounty and
+solution blueprints SHALL NOT publish fees or public bearer fee tokens; solutions
+are fee-free.
 
-- `TaskStatus` — a union type:
-  `"draft" | "open" | "in_review" | "completed" | "expired" | "cancelled"`
-- `Task` — parsed Kind 37300 with fields: `event`, `id` (NIP-33 address
-  `${pubkey}:${kind}:${dTag}`), `dTag`, `pubkey`, `title`, `description`,
-  `rewardAmount`, `rewardCurrency` (`"sat"`), `tags` (string[]), `deadline`
-  (number | null), `status`, `totalPledged`, `solutionCount`, `createdAt`,
-  `mintUrl` (string | null), `submissionFee`
-- `Pledge` — parsed Kind 73002 with fields: `event`, `id`, `pubkey`,
-  `taskAddress`, `amount`, `cashuToken`, `mintUrl`, `createdAt`, `message`
-- `Solution` — parsed Kind 73001 with fields: `event`, `id`, `pubkey`,
-  `taskAddress`, `description`, `antiSpamToken`, `antiSpamAmount`,
-  `deliverableUrl` (string | null), `createdAt`, `voteWeight`
-- `Vote` — parsed Kind 1018 with fields: `event`, `id`, `pubkey`,
-  `taskAddress`, `solutionId`, `choice` (`"approve" | "reject"`),
-  `pledgeAmount`, `weight`, `createdAt`
-- `Payout` — parsed Kind 73004 with fields: `event`, `id`, `pubkey`,
-  `taskAddress`, `solutionId`, `solverPubkey`, `amount`, `cashuToken`,
-  `createdAt`
-- `TaskDetail` — extends `Task` with `pledges`, `solutions`,
-  `votesBySolution` (Map<string, Vote[]>), `payout` (Payout | null),
-  `creatorProfile` (object | null)
-- `TaskSummary` — lightweight type with `id`, `dTag`, `pubkey`, `title`,
-  `tags`, `rewardAmount`, `totalPledged`, `solutionCount`, `status`,
-  `createdAt`, `deadline`
+#### Scenario: Legacy public payment claim
 
-#### Scenario: Task interface includes raw event
-
-- **WHEN** a `Task` object is constructed
-- **THEN** the `event` field MUST be a valid `NostrEvent` with `kind === 37300`
-
-#### Scenario: TaskStatus is a closed union
-
-- **WHEN** a value is assigned to a `TaskStatus` variable
-- **THEN** TypeScript MUST reject any value not in
-  `"draft" | "open" | "in_review" | "completed" | "expired" | "cancelled"`
-
-#### Scenario: TaskDetail extends Task
-
-- **WHEN** a `TaskDetail` object is constructed
-- **THEN** it MUST include all fields from `Task` plus `pledges`, `solutions`,
-  `votesBySolution`, `payout`, and `creatorProfile`
-
-#### Scenario: TaskSummary is a lightweight projection
-
-- **WHEN** a `TaskSummary` is used in a list view
-- **THEN** it MUST NOT include `event`, `description`, `mintUrl`, or
-  `submissionFee` fields
-
----
+- **WHEN** a legacy pledge or payout parses successfully
+- **THEN** parsed fields SHALL remain display data, not proof ownership
+- **AND** missing authorization SHALL yield zero trusted financial authority
 
 ### Requirement: Tag Parsing Helpers
 
-The module at `src/lib/task/helpers.ts` SHALL export pure functions that
-extract typed data from raw `NostrEvent` tags. Each parser MUST handle missing
-or malformed tags gracefully by returning sensible defaults (empty string, 0,
-null) rather than throwing.
+`src/lib/bounty/helpers.ts` SHALL export `parseBountySummary`,
+`parseBountyDetail`, `parsePledge`, `parseSolution`, `parseVote`, `parsePayout`,
+`parseRetraction`, and `parseReputationEvent`. Structural parsing SHALL remain
+separate from signature admission and financial projection. Parsers SHALL return
+`null` for rejected structure rather than treating malformed required fields as
+financially valid defaults.
 
-The following functions MUST be exported:
+Current tag meanings:
 
-```typescript
-function parseTaskSummary(event: NostrEvent): TaskSummary;
-function parseTaskDetail(
-  event: NostrEvent,
-  pledges: NostrEvent[],
-  solutions: NostrEvent[],
-  votes: NostrEvent[],
-  payouts: NostrEvent[],
-  deleteEvents: NostrEvent[],
-): TaskDetail;
-function parsePledge(event: NostrEvent): Pledge;
-function parseSolution(event: NostrEvent): Solution;
-function parseVote(event: NostrEvent): Vote;
-function parsePayout(event: NostrEvent): Payout;
-```
+- `d`: addressable bounty identifier.
+- `title`: display title, with helper fallback to `subject`, first content line,
+  or `Untitled Bounty`; fallback does not bypass ingestion validation.
+- `reward`: target amount in sats. The blueprint emits `["reward", "<amount>"]`.
+- `a`: bounty address `37300:<pubkey>:<d-tag>`; an optional relay hint is metadata.
+- `e`: solution reference for votes; payout references use `solution` and `source`
+  markers to distinguish the winner from the exact source pledge.
+- `t`: repeatable topic tags.
+- `expiration`: optional bounty deadline, not a Cashu unlock timer.
+- `mint`: declared mint URL.
+- `amount`: declared sats for pledges/payouts, not trusted funding by itself.
+- `cashu`: serialized public token for pledges/payouts.
+- `payment`: `["payment", "cashu", "<compressed-key>"]`; preserves full key parity,
+  and is a declaration, not an ownership attestation.
+- `vote`: `approve` or `reject`.
+- `r`: optional solution deliverable URL, subject to safe URL handling.
+- `p`: referenced Nostr pubkey.
+- `client`: the application identifier from `config.nostr.clientTag` / `CLIENT_TAG`.
 
-Tag extraction rules:
+#### Scenario: Event ID and bounty address are distinct
 
-- `title`: first `["title", ...]` tag, fallback to first `["subject", ...]` tag,
-  fallback to first line of `content`
-- `reward`: `["reward", "<amount>", "sat"]` — parse amount as integer, default
-  `0`
-- `d` tag: `["d", "<identifier>"]` — REQUIRED for Kind 37300 (NIP-33)
-- `a` tag: `["a", "37300:<pubkey>:<d-tag>", "<relay-hint>"]` — task address
-  reference
-- `e` tag: `["e", "<event-id>", "<relay-hint>"]` — solution reference in votes
-- `t` tags: all `["t", "<tag>"]` entries collected into `string[]`
-- `expiration`: `["expiration", "<unix-timestamp>"]` — parsed as integer, null
-  if absent
-- `mint`: `["mint", "<url>"]` — string or null
-- `fee`: `["fee", "<sats>"]` — parsed as integer, default `0`
-- `amount`: `["amount", "<sats>"]` — parsed as integer for pledges/payouts
-- `cashu`: `["cashu", "<token>"]` — raw token string
-- `vote`: `["vote", "approve" | "reject"]` — vote choice
-- `r`: `["r", "<url>"]` — deliverable URL for solutions
-- `p`: `["p", "<pubkey>"]` — referenced pubkey
+- **WHEN** `parseBountySummary` processes a Kind 37300 event
+- **THEN** the summary's `id` SHALL be the event ID
+- **AND** related events SHALL reference `37300:<pubkey>:<d-tag>` via `a`, not
+  interchange it with that event ID
 
-#### Scenario: Parse task with all tags present
+#### Scenario: Parse pledge references
 
-- **WHEN** `parseTaskSummary()` receives a Kind 37300 event with `d`, `title`,
-  `reward`, `t`, `expiration` tags
-- **THEN** the returned `TaskSummary` MUST have `dTag`, `title`,
-  `rewardAmount`, `tags`, and `deadline` populated correctly
+- **WHEN** `parsePledge` receives a structurally valid Kind 7302 event
+- **THEN** `bountyAddress` SHALL come from its `a` tag and `paymentPubkey` from
+  its payment declaration (or `null` for a legacy missing declaration)
+- **AND** parsing SHALL NOT authenticate control of that payment key
 
-#### Scenario: Parse task with missing optional tags
+### Requirement: Separate Trusted Financial Projection
 
-- **WHEN** `parseTaskSummary()` receives a Kind 37300 event with only `d` and
-  `title` tags
-- **THEN** `rewardAmount` MUST be `0`, `tags` MUST be `[]`, `deadline` MUST be
-  `null`
+`FinancialProjection` SHALL carry validated funding, voting power, consensus,
+release progress, payout validation, and lifecycle state separately from raw
+parsed claims. Under proof-claim policy version 2,
+`PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`: ordinary public claims are
+unavailable/unverified with zero trusted funding, voting, consensus, settlement,
+completion, or payment-derived reputation authority. See `token-validation`.
 
-#### Scenario: Parse task title fallback chain
-
-- **WHEN** a Kind 37300 event has no `title` tag but has a `subject` tag with
-  value `"My Task"`
-- **THEN** `parseTaskSummary()` MUST return `title: "My Task"`
-- **WHEN** neither `title` nor `subject` tags exist and `content` starts with
-  `"First line\nSecond line"`
-- **THEN** `parseTaskSummary()` MUST return `title: "First line"`
-
-#### Scenario: Parse pledge extracts task address
-
-- **WHEN** `parsePledge()` receives a Kind 73002 event with tag
-  `["a", "37300:abc123:task-1", "wss://relay.example"]`
-- **THEN** the returned `Pledge` MUST have
-  `taskAddress: "37300:abc123:task-1"`
-
-#### Scenario: Parse vote extracts choice and solution reference
-
-- **WHEN** `parseVote()` receives a Kind 1018 event with tags
-  `["vote", "approve"]` and `["e", "solution-event-id-hex"]`
-- **THEN** the returned `Vote` MUST have `choice: "approve"` and
-  `solutionId: "solution-event-id-hex"`
-
-#### Scenario: Malformed reward tag defaults to zero
-
-- **WHEN** `parseTaskSummary()` receives an event with tag
-  `["reward", "not-a-number"]`
-- **THEN** `rewardAmount` MUST be `0`
-
-#### Scenario: NIP-33 address construction
-
-- **WHEN** `parseTaskSummary()` processes a Kind 37300 event with
-  `pubkey: "abc"` and `d` tag `"task-1"`
-- **THEN** `id` MUST equal `"abc:37300:task-1"`
+Coverage fields such as `globalProofSetComplete` SHALL mean only the selected
+relay/filter scope completed with current-generation real wire EOSE. They SHALL
+NOT mean global Nostr truth or authenticate a proof owner. Legacy cached validity
+SHALL NOT bypass the current claim policy; recovery material SHALL be preserved.

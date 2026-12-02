@@ -10,17 +10,25 @@
 	import { toastStore } from '$lib/stores/toast.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import PaymentUnavailable from '$lib/components/shared/PaymentUnavailable.svelte';
+	import {
+		PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+		PROOF_CLAIM_UNAVAILABLE_MESSAGE,
+		assertProofClaimAuthorizationAvailable
+	} from '$lib/cashu/proof-claim-policy';
 
 	let {
 		bountyAddress,
 		winningSolution,
 		pledges,
+		recoveryPledges = pledges,
 		payouts = [],
 		financialDataComplete
 	}: {
 		bountyAddress: string;
 		winningSolution: Solution | undefined;
 		pledges: Pledge[];
+		/** Parsed sources for finding saved operations only; never authorizes a new release. */
+		recoveryPledges?: Pledge[];
 		payouts: Payout[];
 		financialDataComplete: boolean;
 	} = $props();
@@ -50,14 +58,22 @@
 
 	$effect(() => {
 		const pubkey = accountState.pubkey;
-		const currentPledges = myPledges;
-		if (!pubkey || currentPledges.length === 0 || operation) return;
+		const address = bountyAddress;
+		const currentPledges = recoveryPledges.filter(
+			(pledge) => pledge.pubkey === pubkey && pledge.bountyAddress === address
+		);
+		if (!pubkey || operation) return;
+		let current = true;
 		void paymentJournal.listPending().then((pending) => {
-			if (accountState.pubkey !== pubkey || operation) return;
+			if (!current || accountState.pubkey !== pubkey || bountyAddress !== address || operation)
+				return;
 			const existing = pending.find(
 				(item) =>
 					item.intent.kind === 'release' &&
-					currentPledges.some((pledge) => item.intent.sourceEventIds.includes(pledge.id))
+					(item.signedEvent
+						? item.signedEvent.pubkey === pubkey &&
+							item.signedEvent.tags.some((tag) => tag[0] === 'a' && tag[1] === address)
+						: currentPledges.some((pledge) => item.intent.sourceEventIds.includes(pledge.id)))
 			);
 			if (!existing) return;
 			operation = existing;
@@ -65,9 +81,19 @@
 				currentPledges.find((pledge) => existing.intent.sourceEventIds.includes(pledge.id)) ?? null;
 			payoutToken = existing.recovery?.token ?? '';
 		});
+		return () => {
+			current = false;
+		};
 	});
 
 	async function begin(pledge: Pledge) {
+		try {
+			assertProofClaimAuthorizationAvailable();
+		} catch {
+			error = PROOF_CLAIM_UNAVAILABLE_MESSAGE;
+			toastStore.error(error);
+			return;
+		}
 		if (!winningSolution?.paymentPubkey || !paymentWritesEnabled || !financialDataComplete) return;
 		selectedPledge = pledge;
 		error = '';
@@ -83,7 +109,7 @@
 	}
 
 	async function copySourceToken() {
-		if (!selectedPledge) return;
+		if (!PROOF_CLAIM_AUTHORIZATION_AVAILABLE || !selectedPledge) return;
 		await navigator.clipboard.writeText(selectedPledge.cashuToken);
 		sourceCopied = true;
 		setTimeout(() => (sourceCopied = false), 2000);
@@ -96,25 +122,21 @@
 	}
 
 	async function submitRelease() {
-		if (
-			!paymentWritesEnabled ||
-			!financialDataComplete ||
-			!operation ||
-			!selectedPledge ||
-			!winningSolution?.paymentPubkey
-		)
-			return;
+		if (!paymentWritesEnabled || !operation || busy) return;
 		busy = true;
 		error = '';
 		try {
-			if (operation.status === 'published') {
-				operation = await paymentJournal.transition(operation.id, 'confirmed');
-				return;
-			}
 			if (operation.signedEvent) {
-				await publishRecorded(operation);
+				if (operation.signedEvent.pubkey !== accountState.pubkey) return;
+				if (operation.status === 'published') {
+					operation = await paymentJournal.transition(operation.id, 'confirmed');
+				} else {
+					await publishRecorded(operation);
+				}
 				return;
 			}
+			assertProofClaimAuthorizationAvailable();
+			if (!financialDataComplete || !selectedPledge || !winningSolution?.paymentPubkey) return;
 
 			const token = operation.recovery?.token ?? payoutToken.trim();
 			const verified = await verifyManualP2PKToken(token, {
@@ -173,8 +195,46 @@
 		</div>
 	</div>
 {/if}
-
-{#if accountState.isAuthenticated && myPledges.length > 0 && winningSolution}
+{#if accountState.isAuthenticated && operation?.signedEvent}
+	<section class="space-y-3 border-t border-border pt-4" aria-label="Saved release recovery">
+		<h3 class="font-medium text-foreground">Saved release event</h3>
+		<p class="text-sm text-muted-foreground">
+			Retry the exact signed event without creating another token. Publication does not make an
+			unverified funding claim trusted.
+		</p>
+		{#if !paymentWritesEnabled}<PaymentUnavailable action="Release event retry" />{/if}
+		{#if error}<p class="text-xs text-destructive" role="alert">{error}</p>{/if}
+		<Button
+			onclick={submitRelease}
+			disabled={busy ||
+				!paymentWritesEnabled ||
+				operation.signedEvent.pubkey !== accountState.pubkey ||
+				operation.status === 'confirmed'}
+			>{busy
+				? 'Retrying...'
+				: operation.status === 'confirmed'
+					? 'Recovery confirmed'
+					: 'Retry exact signed event'}</Button
+		>
+	</section>
+{:else if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+	<div class="space-y-2 border-t border-border pt-4">
+		<p class="text-sm text-warning" role="status">{PROOF_CLAIM_UNAVAILABLE_MESSAGE}</p>
+		<p class="text-xs text-muted-foreground">
+			New releases are unavailable. Do not create a replacement token. Saved recovery data is
+			preserved; you can still manage existing funds in your original Minibits wallet.
+		</p>
+		{#if operation}
+			<Button onclick={submitRelease} disabled>Unsigned release cannot continue</Button>
+		{:else}
+			{#each unreleased as pledge (pledge.id)}
+				<Button variant="outline" onclick={() => begin(pledge)} disabled
+					>New release unavailable</Button
+				>
+			{/each}
+		{/if}
+	</div>
+{:else if accountState.isAuthenticated && myPledges.length > 0 && winningSolution}
 	{#if !paymentWritesEnabled}<PaymentUnavailable action="Fund release" />{/if}
 	{#if !winningSolution.paymentPubkey}
 		<p class="text-sm text-destructive">

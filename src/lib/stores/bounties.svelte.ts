@@ -21,7 +21,8 @@ import {
 import { createBountyListLoader } from '$lib/nostr/loaders/bounty-loader';
 import {
 	createGlobalProofOwnershipLoader,
-	createRelatedEventsLoader
+	createRelatedEventsLoader,
+	type FinancialCoverage
 } from '$lib/nostr/loaders/related-events-loader';
 import { projectFinancialState } from '$lib/bounty/financial-state';
 import { projectionRegistry } from '$lib/stores/projections.svelte';
@@ -29,6 +30,7 @@ import { loadCachedEvents } from '$lib/nostr/cache';
 import { bountyListFilter } from '$lib/bounty/filters';
 import { getDefaultMint, getDefaultRelays } from '$lib/utils/env';
 import { isConfiguredMint } from '$lib/utils/network-policy';
+import { incompleteProjection } from '$lib/nostr/financial-coverage';
 
 /** Reactive home-feed projection. Financial values never come from raw relay declarations. */
 class BountyListStore {
@@ -43,6 +45,12 @@ class BountyListStore {
 	#rebuildTimer: ReturnType<typeof setTimeout> | null = null;
 	#freshnessTimer: ReturnType<typeof setTimeout> | null = null;
 	#rebuildVersion = 0;
+	#loadGeneration = 0;
+	#rebuilding = false;
+	#rebuildPending = false;
+	#globalCoverage = $state<FinancialCoverage | null>(null);
+	#relatedCoverage = $state<Record<string, FinancialCoverage>>({});
+	#relatedLoaderTokens = new Map<string, object>();
 	#relatedEventsComplete = false;
 	#globalProofSetComplete = false;
 	#completeAddresses = new Set<string>();
@@ -90,12 +98,13 @@ class BountyListStore {
 			}
 		});
 
-		void this.#hydrateAndStartRelays();
+		void this.#hydrateAndStartRelays(this.#loadGeneration);
 	}
 
-	async #hydrateAndStartRelays() {
+	async #hydrateAndStartRelays(generation: number) {
 		try {
 			await loadCachedEvents([bountyListFilter()]);
+			if (generation !== this.#loadGeneration) return;
 			const addresses = this.#bountyAddresses();
 			if (addresses.length > 0) {
 				await loadCachedEvents(
@@ -105,16 +114,17 @@ class BountyListStore {
 					}))
 				);
 			}
-			if (!this.#initialized) return;
+			if (!this.#initialized || generation !== this.#loadGeneration) return;
 			this.#stale = this.#events.bounties.length > 0;
 		} catch {
 			// Relay loading remains available when IndexedDB is unavailable.
 		}
-		if (!this.#initialized) return;
+		if (!this.#initialized || generation !== this.#loadGeneration) return;
 		this.#bountyLoader = createBountyListLoader();
-		this.#globalProofLoader = createGlobalProofOwnershipLoader(getDefaultRelays(), () => {
-			this.#globalProofSetComplete = true;
-			this.#stale = !this.#relatedEventsComplete;
+		this.#globalProofLoader = createGlobalProofOwnershipLoader(getDefaultRelays(), (coverage) => {
+			if (generation !== this.#loadGeneration) return;
+			this.#globalCoverage = coverage;
+			this.#globalProofSetComplete = coverage.ready;
 			this.#scheduleRebuild();
 		});
 		this.#relaysStarted = true;
@@ -131,20 +141,30 @@ class BountyListStore {
 	#syncRelatedLoaders(): void {
 		if (!this.#relaysStarted) return;
 		const current = new Set(this.#bountyAddresses());
+		const generation = this.#loadGeneration;
 		for (const address of current) {
 			if (this.#relatedLoaders.has(address)) continue;
-			const loader = createRelatedEventsLoader(address, getDefaultRelays(), () => {
-				this.#completeAddresses.add(address);
+			const token = {};
+			this.#relatedLoaderTokens.set(address, token);
+			const loader = createRelatedEventsLoader(address, getDefaultRelays(), (coverage) => {
+				if (generation !== this.#loadGeneration || this.#relatedLoaderTokens.get(address) !== token)
+					return;
+				this.#relatedCoverage = { ...this.#relatedCoverage, [address]: coverage };
+				if (coverage.ready) this.#completeAddresses.add(address);
+				else this.#completeAddresses.delete(address);
 				this.#relatedEventsComplete = this.#bountyAddresses().every((item) =>
 					this.#completeAddresses.has(item)
 				);
-				this.#stale = !(this.#relatedEventsComplete && this.#globalProofSetComplete);
 				this.#scheduleRebuild();
 			});
 			this.#relatedLoaders.set(address, loader);
 		}
 		for (const [address, loader] of this.#relatedLoaders) {
 			if (current.has(address)) continue;
+			this.#relatedLoaderTokens.delete(address);
+			const coverage = { ...this.#relatedCoverage };
+			delete coverage[address];
+			this.#relatedCoverage = coverage;
 			loader.unsubscribe();
 			this.#relatedLoaders.delete(address);
 			this.#completeAddresses.delete(address);
@@ -158,15 +178,35 @@ class BountyListStore {
 	};
 
 	#scheduleRebuild() {
+		if (!this.#initialized) return;
+		this.#rebuildVersion++;
+		this.#rebuildPending = true;
+		this.#stale = true;
+		projectionRegistry.remove('home');
 		if (this.#rebuildTimer) clearTimeout(this.#rebuildTimer);
 		this.#rebuildTimer = setTimeout(() => {
 			this.#rebuildTimer = null;
-			void this.#rebuild();
+			void this.#drainRebuild();
 		}, 100);
 	}
 
-	async #rebuild() {
-		const version = ++this.#rebuildVersion;
+	async #drainRebuild() {
+		if (this.#rebuilding || !this.#initialized || !this.#rebuildPending) return;
+		this.#rebuilding = true;
+		this.#rebuildPending = false;
+		const version = this.#rebuildVersion;
+		try {
+			await this.#rebuild(version);
+		} catch {
+			if (version === this.#rebuildVersion) this.#error = 'Financial verification unavailable';
+		} finally {
+			this.#rebuilding = false;
+			if (this.#initialized && this.#rebuildPending && !this.#rebuildTimer)
+				void this.#drainRebuild();
+		}
+	}
+
+	async #rebuild(version: number) {
 		const events = this.#events;
 		const { buildGlobalProofOwnership, verifyPayoutsForBounty, verifyPledgesForBounty } =
 			await import('$lib/cashu/financial-verifier');
@@ -176,69 +216,78 @@ class BountyListStore {
 			.map((event) => parsePayout(event))
 			.filter((item) => item !== null);
 		const globalProofOwners = await buildGlobalProofOwnership(globalPledges, globalPayouts);
-		const projected = await Promise.all(
-			events.bounties.map(async (event) => {
-				const summary = parseBountySummary(event);
-				if (!summary) return null;
-				const address = `${BOUNTY_KIND}:${summary.pubkey}:${summary.dTag}`;
-				const forAddress = (item: NostrEvent) =>
-					item.tags.some((tag) => tag[0] === 'a' && tag[1] === address);
-				const detail = parseBountyDetail(
-					event,
-					events.pledges.filter(forAddress),
-					events.solutions.filter(forAddress),
-					events.votes.filter(forAddress),
-					events.payouts.filter(forAddress),
-					[],
-					events.retractions.filter(forAddress)
-				);
-				if (!detail) return null;
-				const retractions = events.retractions
-					.filter(forAddress)
-					.map(parseRetraction)
-					.filter((item): item is Retraction => item !== null);
-				const [pledgeVerifications, payoutTokenVerifications] = await Promise.all([
-					verifyPledgesForBounty(
-						detail,
-						detail.pledges,
-						undefined,
-						isConfiguredMint(detail.mintUrl, getDefaultMint())
-					),
-					verifyPayoutsForBounty(
-						detail,
-						detail.payouts,
-						undefined,
-						isConfiguredMint(detail.mintUrl, getDefaultMint())
-					)
-				]);
-				const projection = projectFinancialState({
-					bounty: detail,
-					pledges: detail.pledges,
-					pledgeVerifications,
-					solutions: detail.solutions,
-					votes: [...detail.votesBySolution.values()].flat(),
-					payouts: detail.payouts,
-					payoutTokenVerifications,
-					retractions,
-					relatedEventsComplete: this.#relatedEventsComplete,
-					globalProofOwners,
-					globalProofSetComplete: this.#globalProofSetComplete,
-					now: Math.floor(Date.now() / 1000)
-				});
-				return {
-					summary: {
-						...summary,
-						totalPledged: projection.validatedFunding,
-						solutionCount: projection.solutions.length,
-						status: projection.status
-					} satisfies BountySummary,
-					projection
-				};
-			})
-		);
+		if (version !== this.#rebuildVersion) return;
+		const projectBounty = async (event: NostrEvent) => {
+			const summary = parseBountySummary(event);
+			if (!summary) return null;
+			const address = `${BOUNTY_KIND}:${summary.pubkey}:${summary.dTag}`;
+			const forAddress = (item: NostrEvent) =>
+				item.tags.some((tag) => tag[0] === 'a' && tag[1] === address);
+			const detail = parseBountyDetail(
+				event,
+				events.pledges.filter(forAddress),
+				events.solutions.filter(forAddress),
+				events.votes.filter(forAddress),
+				events.payouts.filter(forAddress),
+				[],
+				events.retractions.filter(forAddress)
+			);
+			if (!detail) return null;
+			const retractions = events.retractions
+				.filter(forAddress)
+				.map(parseRetraction)
+				.filter((item): item is Retraction => item !== null);
+			const [pledgeVerifications, payoutTokenVerifications] = await Promise.all([
+				verifyPledgesForBounty(
+					detail,
+					detail.pledges,
+					undefined,
+					isConfiguredMint(detail.mintUrl, getDefaultMint())
+				),
+				verifyPayoutsForBounty(
+					detail,
+					detail.payouts,
+					undefined,
+					isConfiguredMint(detail.mintUrl, getDefaultMint())
+				)
+			]);
+			const projected = projectFinancialState({
+				bounty: detail,
+				pledges: detail.pledges,
+				pledgeVerifications,
+				solutions: detail.solutions,
+				votes: [...detail.votesBySolution.values()].flat(),
+				payouts: detail.payouts,
+				payoutTokenVerifications,
+				retractions,
+				relatedEventsComplete: this.#relatedEventsComplete,
+				globalProofOwners,
+				globalProofSetComplete: this.#globalProofSetComplete,
+				now: Math.floor(Date.now() / 1000)
+			});
+			const projection = projected.financialDataComplete
+				? projected
+				: incompleteProjection(projected);
+			return {
+				summary: {
+					...summary,
+					totalPledged: projection.validatedFunding,
+					solutionCount: projection.solutions.length,
+					status: projection.status
+				} satisfies BountySummary,
+				projection
+			};
+		};
+		// Bound per-feed work too: never fan out verification over every bounty.
+		const projected = [];
+		for (const event of events.bounties) {
+			if (version !== this.#rebuildVersion) return;
+			projected.push(await projectBounty(event));
+		}
 		if (version !== this.#rebuildVersion) return;
 		const items = projected.filter((item): item is NonNullable<typeof item> => item !== null);
 		this.#bounties = items.map((item) => item.summary);
+		this.#stale = !(this.#relatedEventsComplete && this.#globalProofSetComplete);
 		projectionRegistry.replace(
 			'home',
 			items.map((item) => item.projection)
@@ -278,11 +327,21 @@ class BountyListStore {
 		return this.#stale;
 	}
 
+	get coverage() {
+		return { related: this.#relatedCoverage, global: this.#globalCoverage };
+	}
+
 	get popular(): BountySummary[] {
 		return [...this.#bounties].sort((left, right) => right.totalPledged - left.totalPledged);
 	}
 
 	destroy() {
+		this.#initialized = false;
+		this.#loadGeneration++;
+		this.#rebuildPending = false;
+		this.#relatedLoaderTokens.clear();
+		this.#globalCoverage = null;
+		this.#relatedCoverage = {};
 		this.#rebuildVersion++;
 		this.#eventSub?.unsubscribe();
 		this.#eventSub = null;

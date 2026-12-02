@@ -31,16 +31,21 @@
 	import DeliverableLink from '$lib/components/solution/DeliverableLink.svelte';
 	import SolutionForm from '$lib/components/solution/SolutionForm.svelte';
 	import TrustPayoutExplainer from '$lib/components/shared/TrustPayoutExplainer.svelte';
+	import {
+		PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+		PROOF_CLAIM_UNAVAILABLE_MESSAGE
+	} from '$lib/cashu/proof-claim-policy';
 
 	const {
 		detail,
-		projection,
-		retractions = []
+		projection
 	}: {
 		detail: BountyDetail;
 		projection: FinancialProjection;
 		retractions?: Retraction[];
 	} = $props();
+
+	const retractions = $derived(projection.authorizedRetractions);
 
 	/** NIP-33 bounty address: kind:pubkey:d-tag */
 	const bountyAddress = $derived(`${BOUNTY_KIND}:${detail.pubkey}:${detail.dTag}`);
@@ -174,7 +179,7 @@
 				>
 					<span>Funded</span>
 					<Tooltip
-						text="Actual ecash pledged by supporters, held in escrow until a solution is approved. Anyone can pledge — not just the creator."
+						text="Trusted active pledge value from the current financial projection. Unverified funding claims do not count."
 					>
 						{#snippet children()}
 							<InfoIcon class="h-3 w-3 text-muted-foreground" />
@@ -192,7 +197,19 @@
 		</section>
 	</div>
 
-	<TrustPayoutExplainer />
+	{#if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+		<section class="space-y-2 border-b border-border pb-4" aria-label="Funding claim policy">
+			<h2 class="text-sm font-semibold text-warning">Funding ownership cannot be verified</h2>
+			<p class="text-sm text-foreground">{PROOF_CLAIM_UNAVAILABLE_MESSAGE}</p>
+			<p class="text-xs text-muted-foreground">
+				Do not create new pledge or release tokens for this bounty. Existing wallet funds and saved
+				recovery data remain yours to manage; an unavailable claim does not mean the mint is offline
+				or the token is invalid.
+			</p>
+		</section>
+	{:else}
+		<TrustPayoutExplainer />
+	{/if}
 	<!-- Retraction history -->
 	{#if retractions.length > 0}
 		<section
@@ -251,11 +268,10 @@
 				{/if}
 				<PledgeList
 					pledges={detail.pledges}
-					payouts={detail.payouts}
+					{projection}
 					{isReleasePhase}
 					{bountyAddress}
 					hasSolutions={detail.solutions.length > 0}
-					financialDataComplete={projection.financialDataComplete}
 				/>
 				{#if pledgeFormOpen}
 					<PledgeForm
@@ -394,7 +410,7 @@
 	<!-- Payout / Release section — full width -->
 	<ErrorBoundary>
 		<!-- Release trigger for pledgers when consensus reached or releasing -->
-		{#if winningSolution && (isReleasePhase || detail.payouts.length > 0)}
+		{#if (winningSolution && (isReleasePhase || detail.payouts.length > 0)) || accountState.isAuthenticated}
 			<section class="space-y-3" aria-label="Payout">
 				{#await Promise.all( [import('$lib/components/voting/PayoutTrigger.svelte'), import('$lib/components/voting/SolverClaim.svelte')] ) then [payout, claim]}
 					{@const PayoutTrigger = payout.default}
@@ -403,6 +419,7 @@
 						{bountyAddress}
 						{winningSolution}
 						pledges={[...projection.activePledges]}
+						recoveryPledges={detail.pledges}
 						payouts={[...projection.validPayouts]}
 						financialDataComplete={projection.financialDataComplete}
 					/>

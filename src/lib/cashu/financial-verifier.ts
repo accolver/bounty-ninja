@@ -1,29 +1,21 @@
-import type { Proof, ProofState, Wallet } from '@cashu/cashu-ts';
+import type { HasKeysetKeys, Proof, Wallet } from '@cashu/cashu-ts';
 import type { Bounty, Payout, Pledge } from '$lib/bounty/types';
 import { decodeToken } from './token';
 import { getWallet } from './mint';
-import { getProofIdentities, normalizeMintUrl } from './proof-identity';
-import { inspectP2PKProof, validatePledge, type P2PKProofCondition } from './pledge-verification';
-import { nut11KeyMatchesXOnly } from './p2pk';
-import type {
-	CashuTokenInvalidReason,
-	CashuTokenVerification,
-	PledgeVerification,
-	ProofIdentity,
-	TokenInfo
-} from './types';
-import { normalizePublicHttpsUrl } from '$lib/utils/network-policy';
+import { getProofIdentities } from './proof-identity';
+import { inspectP2PKProof } from './pledge-verification';
+import type { CashuTokenVerification, PledgeVerification, ProofIdentity } from './types';
 import { getCashu } from './lazy';
-import { compareEventOrder } from '$lib/bounty/event-order';
+import {
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+	PROOF_CLAIM_POLICY_VERSION
+} from './proof-claim-policy';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+import { BoundedAsyncExecutor, type AsyncWorkContext } from '$lib/utils/bounded-async';
 
-const VERIFICATION_FRESHNESS_SECONDS = 5 * 60;
-export const CASHU_TOKEN_VERIFICATION_POLICY_VERSION = 1;
+export const CASHU_TOKEN_VERIFICATION_POLICY_VERSION = PROOF_CLAIM_POLICY_VERSION;
 
-interface PreparedToken {
-	decoded: TokenInfo | null;
-	identities: readonly ProofIdentity[];
-}
-
+/** Kept compatible with callers and manual diagnostic dependency injection. */
 export interface FinancialVerifierDependencies {
 	decode: typeof decodeToken;
 	wallet: typeof getWallet;
@@ -42,303 +34,213 @@ const defaultDependencies: FinancialVerifierDependencies = {
 	now: () => Math.floor(Date.now() / 1000)
 };
 
-/** Verify NUT-12 issuance evidence against the exact mint keyset for this proof. */
+// A flag change alone must not activate the old issuance-as-ownership inference.
+function assertUnsupportedClaimPolicy(): void {
+	if (PROOF_CLAIM_AUTHORIZATION_AVAILABLE) {
+		throw new Error('No public proof-claim authorization verifier is implemented');
+	}
+}
+
+function unavailableEvidence(
+	checkedAt: number,
+	resourceLimited: boolean
+): Omit<PledgeVerification, 'pledgeId'> {
+	return {
+		status: 'unavailable',
+		policyVersion: PROOF_CLAIM_POLICY_VERSION,
+		checkedAt,
+		validUntil: null,
+		normalizedMint: null,
+		decodedAmount: null,
+		proofIdentities: [],
+		issuanceAuthentic: false,
+		proofState: 'unavailable',
+		reasons: resourceLimited ? ['ownership_unverified', 'resource_limit'] : ['ownership_unverified']
+	};
+}
+
+/**
+ * No supported wallet producer authenticates these public claims. An ownership
+ * index must contain only authenticated attribution, never sightings of bearer
+ * material. In particular, copied or backdated events cannot acquire ownership
+ * OR poison another claimant's entry. Return an empty index in constant work,
+ * even for over-budget inputs; do not decode, hash, sort, or retain any claim.
+ */
+export async function buildGlobalProofOwnership(
+	_pledges: readonly Pledge[],
+	_payouts: readonly Payout[],
+	_dependencies: Pick<FinancialVerifierDependencies, 'decode' | 'identities'> = defaultDependencies
+): Promise<Map<ProofIdentity, string | null>> {
+	assertUnsupportedClaimPolicy();
+	return new Map();
+}
+
+/**
+ * Public token checks cannot supply missing ownership authority. Short-circuit
+ * before even reading a token, regardless of mint consent or payment-write flags.
+ * Bound the result as well as work: over-budget batches mark every returned
+ * record resource-limited; omitted records have no verification/authority.
+ * Local malformed-token diagnostics remain in decodeToken/manual-token-verifier.
+ */
+export async function verifyPledgesForBounty(
+	_bounty: Bounty,
+	pledges: readonly Pledge[],
+	dependencies: FinancialVerifierDependencies = defaultDependencies,
+	_allowMintContact = false
+): Promise<Map<string, PledgeVerification>> {
+	assertUnsupportedClaimPolicy();
+	const resourceLimited = pledges.length > SECURITY_LIMITS.maxFinancialClaims;
+	const count = Math.min(pledges.length, SECURITY_LIMITS.maxFinancialClaims);
+	const checkedAt = dependencies.now();
+	const records = new Map<string, PledgeVerification>();
+	for (let i = 0; i < count; i++) {
+		const pledgeId = pledges[i].id;
+		records.set(pledgeId, { pledgeId, ...unavailableEvidence(checkedAt, resourceLimited) });
+	}
+	return records;
+}
+
+/** Same fail-closed policy for outputs, including genuinely issued/spent ones. */
+export async function verifyPayoutsForBounty(
+	_bounty: Bounty,
+	payouts: readonly Payout[],
+	dependencies: FinancialVerifierDependencies = defaultDependencies,
+	_allowMintContact = false
+): Promise<Map<string, CashuTokenVerification>> {
+	assertUnsupportedClaimPolicy();
+	const resourceLimited = payouts.length > SECURITY_LIMITS.maxFinancialClaims;
+	const count = Math.min(payouts.length, SECURITY_LIMITS.maxFinancialClaims);
+	const checkedAt = dependencies.now();
+	const records = new Map<string, CashuTokenVerification>();
+	for (let i = 0; i < count; i++) {
+		const evidence = unavailableEvidence(checkedAt, resourceLimited);
+		records.set(payouts[i].id, {
+			...evidence,
+			p2pkTarget: null,
+			reasons: resourceLimited
+				? ['ownership_unverified', 'resource_limit']
+				: ['ownership_unverified']
+		});
+	}
+	return records;
+}
+
+interface KeysetScope {
+	wallet: Wallet;
+	id: string;
+}
+
+const issuanceWork = new BoundedAsyncExecutor();
+// Wallet identity scopes keys to the exact authorized mint; a keyset ID alone
+// is NOT a cross-mint cache key. Only immutable public keys are retained, not
+// proofs, secrets, spend state, claimant identities, or financial authority.
+const keysetCache = new Map<KeysetScope, HasKeysetKeys>();
+const keysetRequests = new Map<KeysetScope, Promise<HasKeysetKeys>>();
+
+function findScope<T>(entries: Map<KeysetScope, T>, wallet: Wallet, id: string) {
+	for (const scope of entries.keys()) {
+		if (scope.wallet === wallet && scope.id === id) return scope;
+	}
+	return undefined;
+}
+
+async function issuanceKeys(
+	wallet: Wallet,
+	id: string,
+	context: AsyncWorkContext
+): Promise<HasKeysetKeys> {
+	context.throwIfStale();
+	const cachedScope = findScope(keysetCache, wallet, id);
+	if (cachedScope) {
+		const cached = keysetCache.get(cachedScope)!;
+		keysetCache.delete(cachedScope);
+		keysetCache.set(cachedScope, cached);
+		return cached;
+	}
+	const existing = findScope(keysetRequests, wallet, id);
+	if (existing) return keysetRequests.get(existing)!;
+	const scope = { wallet, id };
+	const request = (async () => {
+		const keyset = await wallet.keyChain.ensureKeysetKeys(id);
+		context.throwIfStale();
+		if (keyset.id !== id) throw new Error('Mint keyset mismatch');
+		const entries = Object.entries(keyset.keys);
+		if (entries.length === 0 || entries.length > SECURITY_LIMITS.maxTokenProofs) {
+			throw new Error('Invalid mint keyset size');
+		}
+		if (
+			entries.some(
+				([amount, key]) =>
+					!Number.isSafeInteger(Number(amount)) ||
+					Number(amount) <= 0 ||
+					typeof key !== 'string' ||
+					!/^0[23][0-9a-f]{64}$/i.test(key)
+			)
+		) {
+			throw new Error('Invalid mint keyset keys');
+		}
+		const snapshot = Object.freeze({ id, keys: Object.freeze(Object.fromEntries(entries)) });
+		keysetCache.set(scope, snapshot);
+		while (keysetCache.size > SECURITY_LIMITS.maxMintCacheEntries) {
+			keysetCache.delete(keysetCache.keys().next().value!);
+		}
+		return snapshot;
+	})();
+	keysetRequests.set(scope, request);
+	try {
+		return await request;
+	} finally {
+		keysetRequests.delete(scope);
+	}
+}
+
+/**
+ * Manual recovery/diagnostics only: verify NUT-12 issuance against an authorized
+ * wallet's exact keyset. Issuance says nothing about ownership or mutable spend
+ * state. Callers acquire the wallet via the scoped getWallet access policy.
+ * Admission/crypto/keyset work is bounded; queue/reset failures fail closed.
+ */
 export async function verifyProofIssuance(
 	proof: Proof,
 	wallet: Wallet
 ): Promise<'valid' | 'missing' | 'invalid'> {
 	if (!proof.dleq?.e || !proof.dleq.s || !proof.dleq.r) return 'missing';
+	const { e, s, r } = proof.dleq;
+	const parts = [proof.id, proof.secret, proof.C, e, s, r];
+	if (
+		!Number.isSafeInteger(proof.amount) ||
+		proof.amount <= 0 ||
+		parts.some((part) => typeof part !== 'string' || part.length === 0) ||
+		parts.reduce((length, part) => length + part.length, 0) > SECURITY_LIMITS.maxTokenCharacters
+	) {
+		return 'invalid';
+	}
+	// Snapshot the exact evidence before queueing; callers cannot mutate a queued
+	// proof into different evidence. No proof/result cache retains bearer material.
+	const snapshot: Proof = {
+		id: proof.id,
+		amount: proof.amount,
+		secret: proof.secret,
+		C: proof.C,
+		dleq: { e, s, r }
+	};
 	try {
-		const { hasValidDleq } = await getCashu();
-		const keyset = await wallet.keyChain.ensureKeysetKeys(proof.id);
-		return hasValidDleq(proof, keyset) ? 'valid' : 'invalid';
+		return await issuanceWork.submit(async (context) => {
+			const { hasValidDleq } = await getCashu();
+			context.throwIfStale();
+			const keyset = await issuanceKeys(wallet, snapshot.id, context);
+			context.throwIfStale();
+			return hasValidDleq(snapshot, keyset) ? 'valid' : 'invalid';
+		});
 	} catch {
+		// Never return or log decoder, network, or cryptographic error payloads.
 		return 'invalid';
 	}
 }
 
-function duplicateIdentities(prepared: Iterable<PreparedToken>): Set<ProofIdentity> {
-	const counts = new Map<ProofIdentity, number>();
-	for (const token of prepared) {
-		for (const identity of token.identities) counts.set(identity, (counts.get(identity) ?? 0) + 1);
-	}
-	return new Set([...counts].filter(([, count]) => count > 1).map(([identity]) => identity));
-}
-
-async function prepare(
-	token: string,
-	dependencies: FinancialVerifierDependencies
-): Promise<PreparedToken> {
-	const decoded = await dependencies.decode(token);
-	if (!decoded) return { decoded: null, identities: [] };
-	try {
-		return {
-			decoded,
-			identities: await dependencies.identities(decoded.mint, decoded.proofs)
-		};
-	} catch {
-		return { decoded, identities: [] };
-	}
-}
-
-/** Build a complete mint-scoped ownership index. Any replay poisons every claimant. */
-export async function buildGlobalProofOwnership(
-	pledges: readonly Pledge[],
-	payouts: readonly Payout[],
-	dependencies: Pick<FinancialVerifierDependencies, 'decode' | 'identities'> = defaultDependencies
-): Promise<Map<ProofIdentity, string | null>> {
-	const owners = new Map<ProofIdentity, string | null>();
-	const claims = [...pledges, ...payouts].sort(compareEventOrder);
-	for (const claim of claims) {
-		const token = await prepare(claim.cashuToken, dependencies as FinancialVerifierDependencies);
-		for (const identity of token.identities) {
-			owners.set(identity, owners.has(identity) ? null : claim.id);
-		}
-	}
-	return owners;
-}
-
-async function inspectConditions(
-	prepared: PreparedToken,
-	dependencies: FinancialVerifierDependencies
-): Promise<(P2PKProofCondition | null)[]> {
-	if (!prepared.decoded) return [];
-	return Promise.all(prepared.decoded.proofs.map((proof) => dependencies.condition(proof.secret)));
-}
-
-async function mintState(
-	prepared: PreparedToken,
-	dependencies: FinancialVerifierDependencies,
-	expectedMint: string,
-	allowMintContact: boolean
-): Promise<{
-	states: ProofState[] | null;
-	nut11Supported: boolean | null;
-	issuanceEvidence: ('valid' | 'missing' | 'invalid')[];
-}> {
-	if (!prepared.decoded) return { states: null, nut11Supported: null, issuanceEvidence: [] };
-	try {
-		const tokenMint = normalizePublicHttpsUrl(prepared.decoded.mint);
-		const bountyMint = normalizePublicHttpsUrl(expectedMint);
-		if (!allowMintContact || !tokenMint || tokenMint !== bountyMint) {
-			return { states: null, nut11Supported: null, issuanceEvidence: [] };
-		}
-		const wallet = await dependencies.wallet(prepared.decoded.mint);
-		const issuanceEvidence = await Promise.all(
-			prepared.decoded.proofs.map((proof) => dependencies.issuance(proof, wallet))
-		);
-		let states: ProofState[] | null = null;
-		try {
-			states = await wallet.checkProofsStates(prepared.decoded.proofs);
-		} catch {
-			// Issuance authenticity remains independently established when NUT-07 is unavailable.
-		}
-		return {
-			states,
-			nut11Supported: wallet.getMintInfo().isSupported(11).supported,
-			issuanceEvidence
-		};
-	} catch {
-		return { states: null, nut11Supported: null, issuanceEvidence: [] };
-	}
-}
-
-export async function verifyPledgesForBounty(
-	bounty: Bounty,
-	pledges: readonly Pledge[],
-	dependencies: FinancialVerifierDependencies = defaultDependencies,
-	allowMintContact = true
-): Promise<Map<string, PledgeVerification>> {
-	const prepared = new Map<string, PreparedToken>();
-	await Promise.all(
-		pledges.map(async (pledge) =>
-			prepared.set(pledge.id, await prepare(pledge.cashuToken, dependencies))
-		)
-	);
-	const duplicates = duplicateIdentities(prepared.values());
-	const checkedAt = dependencies.now();
-	const records = await Promise.all(
-		pledges.map(async (pledge): Promise<[string, PledgeVerification]> => {
-			const token = prepared.get(pledge.id) ?? { decoded: null, identities: [] };
-			const [conditions, mint] = await Promise.all([
-				inspectConditions(token, dependencies),
-				mintState(token, dependencies, bounty.mintUrl ?? '', allowMintContact)
-			]);
-			return [
-				pledge.id,
-				validatePledge({
-					pledge,
-					bountyAddress: `${bounty.event.kind}:${bounty.pubkey}:${bounty.dTag}`,
-					bountyMint: bounty.mintUrl ?? '',
-					decoded: token.decoded,
-					proofStates: mint.states,
-					proofIdentities: token.identities,
-					duplicateProofs: duplicates,
-					conditions,
-					issuanceEvidence: mint.issuanceEvidence,
-					checkedAt,
-					validUntil: mint.states ? checkedAt + VERIFICATION_FRESHNESS_SECONDS : null,
-					mintUnavailable: mint.states === null,
-					nut11Supported: mint.nut11Supported ?? undefined
-				})
-			];
-		})
-	);
-	return new Map(records);
-}
-
-function payoutResult(
-	checkedAt: number,
-	prepared: PreparedToken,
-	reasons: readonly CashuTokenInvalidReason[],
-	mintAvailable: boolean
-): CashuTokenVerification {
-	const uniqueReasons = [...new Set(reasons)];
-	const unavailable = uniqueReasons.some(
-		(reason) => reason === 'mint_unavailable' || reason === 'pending_proof'
-	);
-	const invalidReasons = uniqueReasons.filter(
-		(reason) => reason !== 'mint_unavailable' && reason !== 'pending_proof'
-	);
-	let normalizedMint: string | null = null;
-	try {
-		normalizedMint = prepared.decoded ? normalizeMintUrl(prepared.decoded.mint) : null;
-	} catch {
-		// A malformed mint is represented by mint_mismatch.
-	}
-	return {
-		status: invalidReasons.length > 0 ? 'invalid' : unavailable ? 'unavailable' : 'valid',
-		policyVersion: CASHU_TOKEN_VERIFICATION_POLICY_VERSION,
-		checkedAt,
-		validUntil: mintAvailable ? checkedAt + VERIFICATION_FRESHNESS_SECONDS : null,
-		normalizedMint,
-		decodedAmount: prepared.decoded?.amount ?? null,
-		proofIdentities: prepared.identities,
-		issuanceAuthentic:
-			prepared.decoded !== null &&
-			prepared.decoded.proofs.length > 0 &&
-			!uniqueReasons.some((reason) =>
-				['issuance_evidence_missing', 'issuance_evidence_invalid'].includes(reason)
-			),
-		proofState: 'unavailable',
-		p2pkTarget: null,
-		reasons: uniqueReasons
-	};
-}
-
-export async function verifyPayoutsForBounty(
-	bounty: Bounty,
-	payouts: readonly Payout[],
-	dependencies: FinancialVerifierDependencies = defaultDependencies,
-	allowMintContact = true
-): Promise<Map<string, CashuTokenVerification>> {
-	const prepared = new Map<string, PreparedToken>();
-	await Promise.all(
-		payouts.map(async (payout) =>
-			prepared.set(payout.id, await prepare(payout.cashuToken, dependencies))
-		)
-	);
-	const duplicates = duplicateIdentities(prepared.values());
-	const checkedAt = dependencies.now();
-	const records = await Promise.all(
-		payouts.map(async (payout): Promise<[string, CashuTokenVerification]> => {
-			const token = prepared.get(payout.id) ?? { decoded: null, identities: [] };
-			const reasons: CashuTokenInvalidReason[] = [];
-			if (!token.decoded) {
-				return [payout.id, payoutResult(checkedAt, token, ['decode_failed'], false)];
-			}
-			if (token.decoded.unit !== 'sat') reasons.push('wrong_unit');
-			if (token.decoded.proofs.length === 0) reasons.push('missing_proofs');
-			if (
-				!Number.isSafeInteger(token.decoded.amount) ||
-				token.decoded.amount <= 0 ||
-				token.decoded.proofs.some(
-					(proof) => !Number.isSafeInteger(proof.amount) || proof.amount <= 0
-				)
-			) {
-				reasons.push('invalid_amount');
-			}
-			if (token.decoded.amount !== payout.amount) reasons.push('amount_mismatch');
-			try {
-				const tokenMint = normalizeMintUrl(token.decoded.mint);
-				const payoutMint = normalizeMintUrl(payout.mintUrl ?? '');
-				const bountyMint = normalizeMintUrl(bounty.mintUrl ?? '');
-				if (tokenMint !== payoutMint || payoutMint !== bountyMint) reasons.push('mint_mismatch');
-			} catch {
-				reasons.push('mint_mismatch');
-			}
-			if (
-				token.identities.length !== token.decoded.proofs.length ||
-				new Set(token.identities).size !== token.identities.length ||
-				token.identities.some((identity) => duplicates.has(identity))
-			) {
-				reasons.push('duplicate_proof');
-			}
-
-			const [conditions, mint] = await Promise.all([
-				inspectConditions(token, dependencies),
-				mintState(token, dependencies, bounty.mintUrl ?? '', allowMintContact)
-			]);
-			if (mint.states === null) reasons.push('mint_unavailable');
-			else {
-				if (mint.states.length !== token.decoded.proofs.length)
-					reasons.push('proof_state_mismatch');
-				if (mint.states.some((state) => state.state === 'PENDING')) reasons.push('pending_proof');
-			}
-			if (mint.issuanceEvidence.length !== token.decoded.proofs.length) {
-				reasons.push('issuance_evidence_missing');
-			}
-			if (mint.issuanceEvidence.some((evidence) => evidence === 'missing')) {
-				reasons.push('issuance_evidence_missing');
-			}
-			if (mint.issuanceEvidence.some((evidence) => evidence === 'invalid')) {
-				reasons.push('issuance_evidence_invalid');
-			}
-			if (mint.nut11Supported === false) reasons.push('nut11_unsupported');
-			if (conditions.length !== token.decoded.proofs.length || conditions.some((item) => !item)) {
-				reasons.push('not_p2pk');
-			}
-			const validConditions = conditions.filter(
-				(item): item is P2PKProofCondition => item !== null
-			);
-			if (!payout.paymentPubkey) reasons.push('missing_payment_key');
-			if (
-				validConditions.some((condition) => {
-					try {
-						return (
-							!payout.paymentPubkey ||
-							!nut11KeyMatchesXOnly(condition.target, payout.paymentPubkey) ||
-							condition.locktime !== null ||
-							condition.refundKeys.length > 0 ||
-							condition.primaryKeys.length !== 1 ||
-							condition.nSigs !== 1 ||
-							condition.sigFlag !== 'SIG_INPUTS'
-						);
-					} catch {
-						return true;
-					}
-				})
-			) {
-				reasons.push('p2pk_target_mismatch');
-			}
-			const targets = new Set(validConditions.map((condition) => condition.target.toLowerCase()));
-			if (targets.size > 1) reasons.push('inconsistent_proof_conditions');
-
-			const result = payoutResult(checkedAt, token, reasons, mint.states !== null);
-			if (mint.states) {
-				const states = new Set(mint.states.map((state) => state.state));
-				result.proofState =
-					states.size !== 1
-						? 'mixed'
-						: mint.states[0]?.state === 'UNSPENT'
-							? 'unspent'
-							: mint.states[0]?.state === 'SPENT'
-								? 'spent'
-								: 'pending';
-			}
-			result.p2pkTarget = targets.size === 1 ? [...targets][0] : null;
-			return [payout.id, result];
-		})
-	);
-	return new Map(records);
+/** Reset manual issuance work without allowing late keysets/results to survive. */
+export function clearProofIssuanceCache(): void {
+	issuanceWork.reset();
+	keysetCache.clear();
+	keysetRequests.clear();
 }

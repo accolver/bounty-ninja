@@ -25,6 +25,11 @@
 	} from '$lib/cashu/manual-token-verifier';
 	import { paymentJournal, type PaymentOperationRecord } from '$lib/cashu/payment-journal';
 	import { publishJournaledEvent } from '$lib/cashu/publish-journaled-event';
+	import {
+		PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+		PROOF_CLAIM_UNAVAILABLE_MESSAGE,
+		assertProofClaimAuthorizationAvailable
+	} from '$lib/cashu/proof-claim-policy';
 
 	const paymentWritesEnabled = arePaymentWritesEnabled();
 
@@ -150,6 +155,7 @@
 
 	const isValid = $derived(
 		paymentWritesEnabled &&
+			PROOF_CLAIM_AUTHORIZATION_AVAILABLE &&
 			financialDataComplete &&
 			isValidToken &&
 			Number.isSafeInteger(amount) &&
@@ -161,7 +167,14 @@
 			connectivity.online
 	);
 	const canSubmit = $derived(
-		operation ? paymentWritesEnabled && !submitting && connectivity.online : isValid
+		operation
+			? paymentWritesEnabled &&
+					!submitting &&
+					connectivity.online &&
+					(operation.signedEvent
+						? operation.signedEvent.pubkey === accountState.pubkey
+						: PROOF_CLAIM_AUTHORIZATION_AVAILABLE && financialDataComplete)
+			: isValid
 	);
 
 	const formattedAmount = $derived(
@@ -169,8 +182,19 @@
 	);
 
 	async function handleSubmit() {
-		if (!paymentWritesEnabled || !financialDataComplete) return;
+		if (!paymentWritesEnabled || submitting) return;
+		// Retrying an already signed event creates no new funding claim or wallet handoff.
+		if (!operation?.signedEvent) {
+			try {
+				assertProofClaimAuthorizationAvailable();
+			} catch {
+				toastStore.error(PROOF_CLAIM_UNAVAILABLE_MESSAGE);
+				return;
+			}
+			if (!financialDataComplete) return;
+		}
 		if (!accountState.pubkey || !canSubmit) return;
+		if (operation?.signedEvent && operation.signedEvent.pubkey !== accountState.pubkey) return;
 
 		if (operation) {
 			submitting = true;
@@ -238,6 +262,7 @@
 	}
 
 	async function resumePledge(record: PaymentOperationRecord) {
+		if (!record.signedEvent) assertProofClaimAuthorizationAvailable();
 		if (record.status === 'published') {
 			operation = await paymentJournal.transition(record.id, 'confirmed');
 			finishPledge(record.intent.amount);
@@ -298,13 +323,27 @@
 <Dialog.Root bind:open>
 	<Dialog.Content class="sm:max-w-md">
 		<Dialog.Header>
-			<Dialog.Title>Fund this bounty</Dialog.Title>
+			<Dialog.Title>
+				{PROOF_CLAIM_AUTHORIZATION_AVAILABLE ? 'Fund this bounty' : 'Pledge recovery'}
+			</Dialog.Title>
 			<Dialog.Description>
-				Paste a Cashu token from your wallet to pledge sats to this bounty.
+				{#if PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+					Paste a Cashu token from your wallet to pledge sats to this bounty.
+				{:else}
+					New pledges are unavailable. Do not prepare a new token for this bounty.
+				{/if}
 			</Dialog.Description>
 		</Dialog.Header>
 		{#if !paymentWritesEnabled}
 			<PaymentUnavailable action="Pledging" />
+		{/if}
+		{#if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+			<p class="text-sm text-warning" role="status">{PROOF_CLAIM_UNAVAILABLE_MESSAGE}</p>
+			<p class="text-xs text-muted-foreground">
+				Saved recovery data is preserved. You can still use your original Minibits wallet to manage
+				your funds. An already signed event can be retried when payment writes are enabled; retrying
+				it does not make its funding claim trusted.
+			</p>
 		{/if}
 
 		<p class="text-xs text-muted-foreground">
@@ -327,143 +366,146 @@
 			class="space-y-5"
 			aria-label="Pledge form"
 		>
-			<!-- Token paste input -->
-			<div class="space-y-2">
-				<label for="pledge-payment-key" class="text-sm font-medium text-foreground"
-					>Minibits wallet public key</label
-				>
-				<input
-					id="pledge-payment-key"
-					bind:value={paymentKeyInput}
-					disabled={submitting || !paymentWritesEnabled || operation !== null}
-					placeholder="npub1... or public-key hex"
-					autocomplete="off"
-					spellcheck={false}
-					aria-invalid={paymentKeyInput.length > 0 && !paymentKeyValid}
-					aria-describedby="pledge-payment-key-help pledge-payment-key-error"
-					class="border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 font-mono text-xs outline-none transition-[color,box-shadow] focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
-				/>
-				<p id="pledge-payment-key-help" class="text-xs text-muted-foreground">
-					In Minibits, use this same wallet key for both creating and later reverting or releasing
-					the token. Back up the wallet that controls it. Never enter a private key here.
-				</p>
-				<p id="pledge-payment-key-error" class="text-xs text-destructive" aria-live="polite">
-					{paymentKeyInput.length > 0 && !paymentKeyValid
-						? 'Enter a valid Minibits wallet public key.'
-						: ''}
-				</p>
-			</div>
-			<div class="space-y-2">
-				<label for="pledge-amount" class="text-sm font-medium text-foreground"
-					>Exact pledge amount (sats)</label
-				>
-				<input
-					id="pledge-amount"
-					type="number"
-					min="1"
-					step="1"
-					bind:value={amount}
-					disabled={submitting || !paymentWritesEnabled || operation !== null}
-					class="border-border bg-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 outline-none transition-[color,box-shadow] focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
-				/>
-			</div>
-			<div class="border-t border-border pt-3 text-xs text-foreground/80">
-				<p class="font-medium">Create the token in Minibits first</p>
-				<ol class="mt-1 list-decimal space-y-1 pl-5">
-					<li>
-						Create an exact-amount P2PK token from mint <span class="font-mono"
-							>{effectiveMint}</span
-						>.
-					</li>
-					<li>Lock it to the SAME public key entered above.</li>
-					<li>
-						Use no locktime. Keep the permanent SIG_INPUTS policy, then paste that already-locked
-						token below.
-					</li>
-				</ol>
-			</div>
-			<div class="space-y-2">
-				<label for="pledge-token" class="text-sm font-medium text-foreground"> Cashu Token </label>
-				<textarea
-					id="pledge-token"
-					bind:value={tokenInput}
-					rows={3}
-					disabled={submitting || !paymentWritesEnabled || operation !== null}
-					placeholder="Paste a cashuA... or cashuB... token"
-					spellcheck={false}
-					autocomplete="off"
-					aria-describedby="pledge-token-help pledge-token-error"
-					aria-invalid={tokenInput.trim().length > 0 && !isValidToken}
-					class="font-mono text-xs border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
-				></textarea>
-				<p id="pledge-token-help" class="text-xs text-muted-foreground">
-					Paste the P2PK token created in Minibits. Mint: <span class="font-mono text-foreground/80"
-						>{effectiveMint}</span
+			{#if PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+				<!-- Token paste input -->
+				<div class="space-y-2">
+					<label for="pledge-payment-key" class="text-sm font-medium text-foreground"
+						>Minibits wallet public key</label
 					>
-				</p>
-				<p id="pledge-token-error" class="text-xs text-destructive" role="alert">
-					{decodeError ||
-						(mintMismatch && decodedToken
-							? `Token mint ${decodedToken.mint} does not match bounty mint ${effectiveMint}. Please use a token from the correct mint.`
-							: verificationError)}
-				</p>
-			</div>
-
-			<!-- Decoded token summary -->
-			{#if decodedToken && !mintMismatch}
-				<div
-					class="flex items-center justify-between rounded-md border border-success bg-success/5 px-3 py-2"
-				>
-					<span class="text-sm text-foreground">Token amount</span>
-					<SatAmount amount={decodedToken.amount} />
+					<input
+						id="pledge-payment-key"
+						bind:value={paymentKeyInput}
+						disabled={submitting || !paymentWritesEnabled || operation !== null}
+						placeholder="npub1... or public-key hex"
+						autocomplete="off"
+						spellcheck={false}
+						aria-invalid={paymentKeyInput.length > 0 && !paymentKeyValid}
+						aria-describedby="pledge-payment-key-help pledge-payment-key-error"
+						class="border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 font-mono text-xs outline-none transition-[color,box-shadow] focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+					/>
+					<p id="pledge-payment-key-help" class="text-xs text-muted-foreground">
+						In Minibits, use this same wallet key for both creating and later reverting or releasing
+						the token. Back up the wallet that controls it. Never enter a private key here.
+					</p>
+					<p id="pledge-payment-key-error" class="text-xs text-destructive" aria-live="polite">
+						{paymentKeyInput.length > 0 && !paymentKeyValid
+							? 'Enter a valid Minibits wallet public key.'
+							: ''}
+					</p>
 				</div>
-			{/if}
+				<div class="space-y-2">
+					<label for="pledge-amount" class="text-sm font-medium text-foreground"
+						>Exact pledge amount (sats)</label
+					>
+					<input
+						id="pledge-amount"
+						type="number"
+						min="1"
+						step="1"
+						bind:value={amount}
+						disabled={submitting || !paymentWritesEnabled || operation !== null}
+						class="border-border bg-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 outline-none transition-[color,box-shadow] focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+					/>
+				</div>
+				<div class="border-t border-border pt-3 text-xs text-foreground/80">
+					<p class="font-medium">Create the token in Minibits first</p>
+					<ol class="mt-1 list-decimal space-y-1 pl-5">
+						<li>
+							Create an exact-amount P2PK token from mint <span class="font-mono"
+								>{effectiveMint}</span
+							>.
+						</li>
+						<li>Lock it to the SAME public key entered above.</li>
+						<li>
+							Use no locktime. Keep the permanent SIG_INPUTS policy, then paste that already-locked
+							token below.
+						</li>
+					</ol>
+				</div>
+				<div class="space-y-2">
+					<label for="pledge-token" class="text-sm font-medium text-foreground">
+						Cashu Token
+					</label>
+					<textarea
+						id="pledge-token"
+						bind:value={tokenInput}
+						rows={3}
+						disabled={submitting || !paymentWritesEnabled || operation !== null}
+						placeholder="Paste a cashuA... or cashuB... token"
+						spellcheck={false}
+						autocomplete="off"
+						aria-describedby="pledge-token-help pledge-token-error"
+						aria-invalid={tokenInput.trim().length > 0 && !isValidToken}
+						class="font-mono text-xs border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+					></textarea>
+					<p id="pledge-token-help" class="text-xs text-muted-foreground">
+						Paste the P2PK token created in Minibits. Mint: <span
+							class="font-mono text-foreground/80">{effectiveMint}</span
+						>
+					</p>
+					<p id="pledge-token-error" class="text-xs text-destructive" role="alert">
+						{decodeError ||
+							(mintMismatch && decodedToken
+								? `Token mint ${decodedToken.mint} does not match bounty mint ${effectiveMint}. Please use a token from the correct mint.`
+								: verificationError)}
+					</p>
+				</div>
 
-			<!-- Optional message -->
-			<div class="space-y-2">
-				<label for="pledge-message" class="text-sm font-medium text-foreground">
-					Message <span class="font-normal text-muted-foreground">(optional)</span>
-				</label>
-				<textarea
-					id="pledge-message"
-					bind:value={message}
-					rows={2}
-					maxlength={280}
-					disabled={submitting || !paymentWritesEnabled || operation !== null}
-					placeholder="Leave a note for the bounty creator..."
-					class="border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 text-sm shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
-				></textarea>
-				<p class="text-right text-xs text-muted-foreground">
-					{message.length}/280
-				</p>
-			</div>
+				<!-- Decoded token summary -->
+				{#if decodedToken && !mintMismatch}
+					<div
+						class="flex items-center justify-between rounded-md border border-success bg-success/5 px-3 py-2"
+					>
+						<span class="text-sm text-foreground">Token amount</span>
+						<SatAmount amount={decodedToken.amount} />
+					</div>
+				{/if}
 
-			<!-- Bearer instrument warning -->
-			<div class="rounded-lg border border-warning bg-warning/5 p-3" role="alert">
-				<div class="flex items-start gap-2">
-					<TriangleAlertIcon class="mt-0.5 size-4 shrink-0 text-warning" />
-					<div class="space-y-2">
-						<p class="text-sm font-medium text-warning">Bearer instrument warning</p>
-						<p class="text-xs text-foreground">
-							This public token will be posted to Nostr. Only the backed-up Minibits wallet
-							controlling the entered key can release or revert it.
-						</p>
-						<label class="flex items-start gap-2 cursor-pointer">
-							<input
-								type="checkbox"
-								bind:checked={acknowledged}
-								disabled={submitting || !paymentWritesEnabled}
-								class="pledge-checkbox mt-0.5 size-4 shrink-0"
-								aria-describedby="acknowledge-desc"
-							/>
-							<span id="acknowledge-desc" class="text-xs text-foreground">
-								I understand Cashu tokens are bearer instruments and can be lost.
-							</span>
-						</label>
+				<!-- Optional message -->
+				<div class="space-y-2">
+					<label for="pledge-message" class="text-sm font-medium text-foreground">
+						Message <span class="font-normal text-muted-foreground">(optional)</span>
+					</label>
+					<textarea
+						id="pledge-message"
+						bind:value={message}
+						rows={2}
+						maxlength={280}
+						disabled={submitting || !paymentWritesEnabled || operation !== null}
+						placeholder="Leave a note for the bounty creator..."
+						class="border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 text-sm shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+					></textarea>
+					<p class="text-right text-xs text-muted-foreground">
+						{message.length}/280
+					</p>
+				</div>
+
+				<!-- Bearer instrument warning -->
+				<div class="rounded-lg border border-warning bg-warning/5 p-3" role="alert">
+					<div class="flex items-start gap-2">
+						<TriangleAlertIcon class="mt-0.5 size-4 shrink-0 text-warning" />
+						<div class="space-y-2">
+							<p class="text-sm font-medium text-warning">Bearer instrument warning</p>
+							<p class="text-xs text-foreground">
+								This public token will be posted to Nostr. Only the backed-up Minibits wallet
+								controlling the entered key can release or revert it.
+							</p>
+							<label class="flex items-start gap-2 cursor-pointer">
+								<input
+									type="checkbox"
+									bind:checked={acknowledged}
+									disabled={submitting || !paymentWritesEnabled}
+									class="pledge-checkbox mt-0.5 size-4 shrink-0"
+									aria-describedby="acknowledge-desc"
+								/>
+								<span id="acknowledge-desc" class="text-xs text-foreground">
+									I understand Cashu tokens are bearer instruments and can be lost.
+								</span>
+							</label>
+						</div>
 					</div>
 				</div>
-			</div>
-
+			{/if}
 			<!-- Actions -->
 			<Dialog.Footer>
 				<Button
@@ -486,6 +528,8 @@
 						Offline — cannot publish
 					{:else if operation?.signedEvent}
 						Retry exact signed pledge event
+					{:else if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+						New pledges unavailable
 					{:else if operation}
 						Resume saved pledge
 					{:else}

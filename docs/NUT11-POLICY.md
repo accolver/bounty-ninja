@@ -1,8 +1,12 @@
 # NUT-11 Pledge Policy
 
 Bounty.ninja uses the NUT-11 `P2PK` condition implemented by
-`@cashu/cashu-ts` 3.4.1. Payment writes remain disabled while external signer
-and recovery work is incomplete.
+`@cashu/cashu-ts` 3.4.1. Payment writes remain disabled. Independently,
+proof-claim policy version 2 sets `PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`:
+new pledge/release starts are blocked and ordinary public token claims have zero
+trusted financial authority. Existing recovery is preserved. See
+[Public Proof-Claim Authorization](PROOF-CLAIM-AUTHORIZATION.md) for the exact
+Minibits version, evidence, and future review requirements.
 
 ## Required Conditions
 
@@ -26,12 +30,19 @@ can redirect an odd-parity Minibits key.
 
 ## Mint Contract
 
-The mint must advertise NUT-11 support through `MintInfo.isSupported(11)` before
-the app creates any P2PK output. Missing or negative support fails closed.
-Received pledge proofs must also pass the shared validation policy before they
-can contribute financial value. Every proof must carry NUT-12 DLEQ evidence and
-cashu-ts must verify it against the exact mint keyset. NUT-07 `UNSPENT` is only
+The mint must advertise NUT-11 support through `MintInfo.isSupported(11)` for
+the P2PK flow. Missing or negative support fails closed. In the supported manual
+handoff, Minibits creates the outputs; Bounty.ninja validates the exported token.
+Every proof must carry NUT-12 DLEQ evidence and cashu-ts must verify it against
+the exact mint keyset. NUT-07 `UNSPENT` is only
 mutable spend state and never proves mint issuance.
+
+These checks establish issuance and lock policy, not authorization to attribute
+public proofs to a Nostr identity and bounty. The pinned Minibits export lacks
+that binding. A matching public payment tag, token memo, timestamp, first-seen
+order, or `SIG_INPUTS` spend witness cannot substitute for it. Passing all token
+checks or receiving real scoped relay EOSE therefore does not make a public claim
+financially authoritative under the current policy.
 
 ## Verification
 

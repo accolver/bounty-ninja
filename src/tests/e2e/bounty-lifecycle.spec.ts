@@ -1,174 +1,23 @@
-import { nip19, type NostrEvent } from 'nostr-tools';
-import { secp256k1 } from '@noble/curves/secp256k1.js';
-import {
-	bountyBlueprint,
-	payoutBlueprint,
-	pledgeBlueprint,
-	retractionBlueprint,
-	solutionBlueprint,
-	voteBlueprint
-} from '$lib/bounty/blueprints';
+import { payoutBlueprint, retractionBlueprint } from '$lib/bounty/blueprints';
 import { BOUNTY_KIND, PAYOUT_KIND, PLEDGE_KIND, RETRACTION_KIND } from '$lib/bounty/kinds';
+import type { PaymentOperationStatus } from '$lib/cashu/payment-journal';
+import { mockNip07Script } from './helpers/mock-nip07';
+import { expect, MINT_FIXTURE_URL, MINT_URL, TEST_PUBKEYS, test } from './helpers/test';
 import {
-	authenticateAs,
-	expect,
-	MINT_FIXTURE_URL,
-	MINT_URL,
-	TEST_PUBKEYS,
-	test,
-	type E2EServices
-} from './helpers/test';
-import type { TestRole } from './helpers/mock-nip07';
+	address,
+	AMOUNT,
+	detailUrl,
+	expectNoFinancialAuthority,
+	login,
+	PAYMENT_KEYS,
+	publishBounty,
+	publishPledge,
+	publishSolution,
+	publishVote,
+	seedJournal
+} from './helpers/bounty';
 
-const AMOUNT = 21;
-
-function paymentKey(secret: number): string {
-	const privateKey = new Uint8Array(32);
-	privateKey[31] = secret;
-	return Array.from(secp256k1.getPublicKey(privateKey, true), (byte) =>
-		byte.toString(16).padStart(2, '0')
-	).join('');
-}
-
-const PAYMENT_KEYS = {
-	pledger: paymentKey(11),
-	pledger2: paymentKey(12),
-	solver: paymentKey(13),
-	wrong: paymentKey(14)
-};
-
-function address(dTag: string): string {
-	return `${BOUNTY_KIND}:${TEST_PUBKEYS.creator}:${dTag}`;
-}
-
-function detailUrl(dTag: string): string {
-	return `/bounty/${nip19.naddrEncode({
-		identifier: dTag,
-		pubkey: TEST_PUBKEYS.creator,
-		kind: BOUNTY_KIND
-	})}`;
-}
-
-async function login(
-	page: Parameters<typeof authenticateAs>[0],
-	role: TestRole,
-	route = '/'
-): Promise<void> {
-	await authenticateAs(page, role);
-	await page.goto(route);
-	await page.getByRole('button', { name: 'Login', exact: true }).first().click();
-	await page.getByRole('button', { name: /Browser Extension/ }).click();
-	await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
-	await expect(page.getByRole('button', { name: /2 of 2 relays connected/i })).toBeVisible({
-		timeout: 15_000
-	});
-}
-
-async function publishBounty(services: E2EServices, dTag: string): Promise<NostrEvent> {
-	return services.publish(
-		'creator',
-		bountyBlueprint({
-			dTag,
-			title: `Hermetic bounty ${dTag}`,
-			description: 'A deterministic local-only browser lifecycle fixture.',
-			rewardAmount: 100,
-			mintUrl: MINT_URL,
-			submissionFee: 0
-		})
-	);
-}
-
-async function publishPledge(
-	services: E2EServices,
-	dTag: string,
-	role: 'pledger' | 'pledger2' = 'pledger',
-	overrides: Partial<{ token: string; amount: number; paymentPubkey: string }> = {}
-): Promise<{ event: NostrEvent; token: string }> {
-	const paymentPubkey = overrides.paymentPubkey ?? PAYMENT_KEYS[role];
-	const fixture = overrides.token
-		? { token: overrides.token }
-		: await services.token({ amount: overrides.amount ?? AMOUNT, paymentPubkey });
-	const event = await services.publish(
-		role,
-		pledgeBlueprint({
-			bountyAddress: address(dTag),
-			creatorPubkey: TEST_PUBKEYS.creator,
-			paymentPubkey,
-			amount: overrides.amount ?? AMOUNT,
-			cashuToken: fixture.token,
-			mintUrl: MINT_URL
-		})
-	);
-	return { event, token: fixture.token };
-}
-
-async function publishSolution(
-	services: E2EServices,
-	dTag: string,
-	role: 'solver' | 'attacker' = 'solver'
-): Promise<NostrEvent> {
-	return services.publish(
-		role,
-		solutionBlueprint({
-			bountyAddress: address(dTag),
-			creatorPubkey: TEST_PUBKEYS.creator,
-			paymentPubkey: role === 'solver' ? PAYMENT_KEYS.solver : PAYMENT_KEYS.wrong,
-			description: `${role} deterministic solution`
-		})
-	);
-}
-
-async function publishVote(
-	services: E2EServices,
-	dTag: string,
-	solution: NostrEvent,
-	role: 'pledger' | 'pledger2' = 'pledger'
-): Promise<NostrEvent> {
-	return services.publish(
-		role,
-		voteBlueprint({
-			bountyAddress: address(dTag),
-			solutionId: solution.id,
-			solutionAuthor: solution.pubkey,
-			choice: 'approve'
-		})
-	);
-}
-
-async function publishPayout(
-	services: E2EServices,
-	dTag: string,
-	pledge: NostrEvent,
-	solution: NostrEvent,
-	role: TestRole = 'pledger',
-	overrides: Partial<{
-		amount: number;
-		paymentPubkey: string;
-		mintUrl: string;
-		sourceId: string;
-	}> = {}
-): Promise<{ event: NostrEvent; token: string }> {
-	const paymentPubkey = overrides.paymentPubkey ?? PAYMENT_KEYS.solver;
-	const amount = overrides.amount ?? AMOUNT;
-	const mintUrl = overrides.mintUrl ?? MINT_URL;
-	const fixture = await services.token({ amount, paymentPubkey, mintUrl });
-	const event = await services.publish(
-		role,
-		payoutBlueprint({
-			bountyAddress: address(dTag),
-			solutionId: solution.id,
-			sourcePledgeId: overrides.sourceId ?? pledge.id,
-			solverPubkey: solution.pubkey,
-			paymentPubkey,
-			amount,
-			cashuToken: fixture.token,
-			mintUrl
-		})
-	);
-	return { event, token: fixture.token };
-}
-
-test.describe('Hermetic bounty lifecycle', () => {
+test.describe('Hermetic bounty lifecycle under claim policy 2', () => {
 	test('creates a bounty through the browser with a valid signed relay event', async ({
 		page,
 		services
@@ -182,7 +31,6 @@ test.describe('Hermetic bounty lifecycle', () => {
 		await page.getByRole('button', { name: 'Advanced Settings' }).click();
 		await page.locator('#bounty-mint').fill(MINT_URL);
 		await page.getByRole('button', { name: 'Create Bounty' }).click();
-
 		await expect(page).toHaveURL(/\/bounty\/naddr1/);
 		await expect(
 			page.getByRole('heading', { name: 'Browser-created hermetic bounty' })
@@ -193,125 +41,141 @@ test.describe('Hermetic bounty lifecycle', () => {
 		expect(bounties[0].sig).toMatch(/^[0-9a-f]{128}$/);
 	});
 
-	test('validates and publishes a manually-created P2PK pledge through the irreversible UI path', async ({
-		page,
-		services
-	}) => {
-		await page.setViewportSize({ width: 375, height: 667 });
-		const dTag = 'manual-pledge';
-		await publishBounty(services, dTag);
-		const fixture = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.pledger });
-		await login(page, 'pledger', detailUrl(dTag));
-		await page.getByRole('button', { name: 'Fund this bounty' }).click();
-		const pledgeDialog = page.getByRole('dialog', { name: 'Fund this bounty' });
-		const dialogBounds = await pledgeDialog.boundingBox();
-		expect(dialogBounds).not.toBeNull();
-		expect(dialogBounds!.y).toBeGreaterThanOrEqual(0);
-		expect(dialogBounds!.y + dialogBounds!.height).toBeLessThanOrEqual(667);
-		await expect(pledgeDialog).toHaveCSS('overflow-y', 'auto');
-		await page.locator('#pledge-payment-key').fill(PAYMENT_KEYS.pledger);
-		await page.locator('#pledge-amount').fill(String(AMOUNT));
-		await page.locator('#pledge-token').fill(fixture.token);
-		await page.locator('.pledge-checkbox').check();
-		await page.getByRole('button', { name: `Pledge ${AMOUNT} sats` }).click();
-
-		await expect(page.getByText(`Pledge of ${AMOUNT} sats submitted!`)).toBeVisible();
-		const pledges = await services.events(PLEDGE_KIND);
-		expect(pledges).toHaveLength(1);
-		expect(pledges[0].tags).toContainEqual(['payment', 'cashu', PAYMENT_KEYS.pledger]);
-		expect(pledges[0].tags).toContainEqual(['cashu', fixture.token]);
-	});
-
-	test('submits a solution with its payment key in the browser', async ({ page, services }) => {
+	test('keeps an unfunded draft read-only for solution submission', async ({ page, services }) => {
 		const dTag = 'solve-vote';
 		await publishBounty(services, dTag);
 		await publishPledge(services, dTag);
-
 		await login(page, 'solver', detailUrl(dTag));
-		await page.getByRole('button', { name: 'Submit a solution' }).click();
-		await page.locator('#solution-description').fill('Browser-submitted deterministic solution.');
-		await page.locator('#solution-payment-key').fill(PAYMENT_KEYS.solver);
-		await page.getByRole('button', { name: 'Submit solution' }).click();
-		await expect(page.getByText('Solution submitted successfully!')).toBeVisible();
-
-		const solution = (await services.events()).find((event) => event.kind === 7301);
-		expect(solution?.tags).toContainEqual(['payment', 'cashu', PAYMENT_KEYS.solver]);
+		await expect(page.getByLabel('Status: Draft')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Submit a solution' })).toHaveCount(0);
+		await expectNoFinancialAuthority(page);
+		expect(await services.events(7301)).toHaveLength(0);
 	});
 
-	test('casts a weighted vote that produces one unique winner', async ({ page, services }) => {
-		const dTag = 'unique-vote';
-		await publishBounty(services, dTag);
-		await publishPledge(services, dTag);
-		await publishSolution(services, dTag);
-		await login(page, 'pledger', detailUrl(dTag));
-		await page
-			.getByRole('heading', { name: /Profile:/ })
-			.getByRole('button')
-			.click();
-		await page.getByRole('button', { name: 'Approve solution' }).click();
-		await expect(page.getByText('Vote submitted!')).toBeVisible();
-		await expect(page.getByText(/Consensus reached/i)).toBeVisible();
-	});
-
-	test('releases one source pledge only after Minibits spent it and exposes solver claim handoff', async ({
-		page,
-		services,
-		context
-	}) => {
-		const dTag = 'release-claim';
-		await publishBounty(services, dTag);
-		const source = await publishPledge(services, dTag);
-		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		await login(page, 'pledger', detailUrl(dTag));
-		await page.getByRole('button', { name: `Release ${AMOUNT} sats` }).click();
-		await services.spend(source.token);
-		const replacement = await services.token({
-			amount: AMOUNT,
-			paymentPubkey: PAYMENT_KEYS.solver
-		});
-
-		await page.getByLabel('Solver-locked Minibits payout token').fill(replacement.token);
-		await page.getByRole('button', { name: 'Verify and publish payout' }).click();
-		await expect(page.getByText('Source-bound payout published')).toBeVisible();
-
-		const payouts = await services.events(PAYOUT_KIND);
-		expect(payouts).toHaveLength(1);
-		expect(payouts[0].tags).toContainEqual(['e', source.event.id, '', 'source']);
-		const stats = await context.request
-			.get(`${MINT_FIXTURE_URL}/fixtures/stats`)
-			.then((response) => response.json());
-		expect(stats.swapCalls).toBe(0);
-	});
-
-	test('hands the exact source-bound token to the authenticated solver', async ({
+	test('does not start a new financial handoff with payment writes enabled, including mobile recovery entry', async ({
 		page,
 		services
 	}) => {
-		const dTag = 'solver-claim';
+		// playwright.config.ts explicitly runs this origin with PUBLIC_PAYMENT_WRITES_ENABLED=true.
+		await page.setViewportSize({ width: 375, height: 667 });
+		const dTag = 'blocked-new-pledge';
 		await publishBounty(services, dTag);
-		const source = await publishPledge(services, dTag);
-		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		await services.spend(source.token);
-		const payout = await publishPayout(services, dTag, source.event, solution);
-		await page.addInitScript(() => {
-			let copiedText = '';
-			Object.defineProperty(navigator, 'clipboard', {
-				configurable: true,
-				value: {
-					writeText: async (text: string) => {
-						copiedText = text;
-					},
-					readText: async () => copiedText
-				}
-			});
+		await login(page, 'pledger', detailUrl(dTag));
+		await expectNoFinancialAuthority(page);
+		await page.getByRole('button', { name: 'Pledge recovery', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog).toContainText('Funding is unavailable');
+		await expect(dialog.getByRole('button', { name: 'New pledges unavailable' })).toBeDisabled();
+		await expect(dialog.locator('#pledge-token, #pledge-payment-key, #pledge-amount')).toHaveCount(
+			0
+		);
+		await expect(dialog.getByRole('button', { name: /^Pledge \d/ })).toHaveCount(0);
+		const bounds = await dialog.boundingBox();
+		expect(bounds).not.toBeNull();
+		expect(bounds!.y).toBeGreaterThanOrEqual(0);
+		expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(667);
+		expect(await services.events(PLEDGE_KIND)).toHaveLength(0);
+		expect(await services.events(PAYOUT_KIND)).toHaveLength(0);
+		await expect(page.getByRole('heading', { name: 'Payment recovery required' })).toHaveCount(0);
+	});
+
+	for (const state of ['UNSPENT', 'SPENT'] as const) {
+		test(`public ${state} proofs and approval votes grant no funding, voting, release or solver handoff`, async ({
+			page,
+			services
+		}) => {
+			const dTag = `unavailable-${state}`;
+			await publishBounty(services, dTag);
+			const source = await publishPledge(services, dTag);
+			const solution = await publishSolution(services, dTag);
+			await publishVote(services, dTag, solution);
+			if (state === 'SPENT') await services.spend(source.token);
+			const output = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.solver });
+			await services.publish(
+				'pledger',
+				payoutBlueprint({
+					bountyAddress: address(dTag),
+					solutionId: solution.id,
+					sourcePledgeId: source.event.id,
+					solverPubkey: solution.pubkey,
+					paymentPubkey: PAYMENT_KEYS.solver,
+					amount: AMOUNT,
+					cashuToken: output.token,
+					mintUrl: MINT_URL
+				})
+			);
+			await login(page, 'pledger', detailUrl(dTag));
+			await expect(
+				page.getByRole('status', { name: 'Pledge verification unavailable or stale' })
+			).toBeVisible();
+			await page
+				.getByRole('heading', { name: /Profile:/ })
+				.getByRole('button')
+				.click();
+			await expect(page.getByText('0% approval', { exact: true })).toBeVisible();
+			await expectNoFinancialAuthority(page);
+			// Reload as the named solver: a signed payout assertion is not an award.
+			await page.reload();
+			await page.evaluate(mockNip07Script('solver'));
+			await page.getByRole('button', { name: 'Login', exact: true }).first().click();
+			await page.getByRole('button', { name: /Browser Extension/ }).click();
+			await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
+			await expectNoFinancialAuthority(page);
+			await expect(page.getByText(/You have been awarded/)).toHaveCount(0);
 		});
-		await login(page, 'solver', detailUrl(dTag));
-		await expect(page.getByText(`You have been awarded ${AMOUNT} sats!`)).toBeVisible();
-		await page.getByRole('button', { name: 'Copy Cashu token to clipboard' }).click();
-		await expect(page.getByRole('button', { name: 'Token copied to clipboard' })).toBeVisible();
-		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(payout.token);
+	}
+
+	test('copied claims across identities and bounties never acquire authority by arrival order', async ({
+		page,
+		services
+	}) => {
+		await publishBounty(services, 'original');
+		await publishBounty(services, 'copy');
+		const source = await publishPledge(services, 'original');
+		await publishPledge(services, 'copy', 'pledger2', {
+			token: source.token,
+			paymentPubkey: PAYMENT_KEYS.pledger
+		});
+		await publishPledge(services, 'original', 'pledger2', {
+			token: source.token,
+			paymentPubkey: PAYMENT_KEYS.pledger
+		});
+		await login(page, 'pledger', detailUrl('original'));
+		await expect(page.getByRole('list', { name: 'Pledge list' }).getByRole('listitem')).toHaveCount(
+			2
+		);
+		await expectNoFinancialAuthority(page);
+		await page.goto(detailUrl('copy'));
+		await expect(page.getByRole('list', { name: 'Pledge list' }).getByRole('listitem')).toHaveCount(
+			1
+		);
+		await expectNoFinancialAuthority(page);
+	});
+
+	test('ignores an unauthorized bounty retraction while keeping unverified claims visible', async ({
+		page,
+		services
+	}) => {
+		const dTag = 'unauthorized-events';
+		await publishBounty(services, dTag);
+		await publishPledge(services, dTag);
+		await services.publish(
+			'attacker',
+			retractionBlueprint({
+				taskAddress: address(dTag),
+				type: 'bounty',
+				creatorPubkey: TEST_PUBKEYS.creator,
+				reason: 'unauthorized cancellation'
+			})
+		);
+		await login(page, 'pledger', detailUrl(dTag));
+		await expect(page.getByRole('heading', { name: `Hermetic bounty ${dTag}` })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Retraction History' })).toHaveCount(0);
+		await expect(
+			page.getByRole('status', { name: 'Pledge verification unavailable or stale' })
+		).toBeVisible();
+		await expectNoFinancialAuthority(page);
 	});
 
 	test('reclaims the source in Minibits before publishing a pledge retraction', async ({
@@ -329,164 +193,60 @@ test.describe('Hermetic bounty lifecycle', () => {
 		const [retraction] = await services.events(RETRACTION_KIND);
 		expect(retraction.pubkey).toBe(TEST_PUBKEYS.pledger);
 		expect(retraction.tags).toContainEqual(['e', source.event.id]);
+		await expectNoFinancialAuthority(page);
 	});
 });
 
-test.describe('Adversarial payment and crash boundaries', () => {
-	test('rejects wrong payment key, amount, mint, and duplicate proofs in the manual pledge UI', async ({
+test.describe('Existing payment recovery under claim policy 2', () => {
+	test('retains an unsigned saved pledge but cannot resume it into a new publication', async ({
 		page,
 		services
 	}) => {
-		const dTag = 'invalid-manual-pledges';
+		const dTag = 'unsigned-pledge-recovery';
 		await publishBounty(services, dTag);
-		const correct = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.pledger });
-		const wrongKey = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.wrong });
-		const wrongMint = await services.token({
-			amount: AMOUNT,
-			paymentPubkey: PAYMENT_KEYS.pledger,
-			mintUrl: `${MINT_URL}/wrong`
-		});
-		const duplicate = await services.token({
-			amount: AMOUNT,
-			paymentPubkey: PAYMENT_KEYS.pledger,
-			duplicateProof: true
+		const fixture = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.pledger });
+		await page.goto('/');
+		await seedJournal(page, [
+			{
+				id: 'existing-unsigned-pledge',
+				schemaVersion: 2,
+				status: 'token-verified',
+				intent: {
+					kind: 'pledge',
+					bountyAddress: address(dTag),
+					sourceEventIds: [],
+					mintUrl: MINT_URL,
+					amount: AMOUNT,
+					targetPaymentPubkey: PAYMENT_KEYS.pledger,
+					requiresWalletHandoff: false
+				},
+				recovery: { token: fixture.token },
+				createdAt: 1,
+				updatedAt: 1
+			}
+		]);
+		const financialRequests: string[] = [];
+		page.on('request', (request) => {
+			if (request.url().startsWith(MINT_URL) || request.url().endsWith('/fixtures/sign'))
+				financialRequests.push(request.url());
 		});
 		await login(page, 'pledger', detailUrl(dTag));
-		await page.getByRole('button', { name: 'Fund this bounty' }).click();
-		const pledgeForm = page.getByRole('form', { name: 'Pledge form' });
-		await page.locator('#pledge-payment-key').fill(PAYMENT_KEYS.pledger);
-		await page.locator('#pledge-amount').fill(String(AMOUNT));
-		await page.locator('.pledge-checkbox').check();
-
-		await page.locator('#pledge-token').fill(wrongKey.token);
-		await page.getByRole('button', { name: `Pledge ${AMOUNT} sats` }).click();
+		await expect(page.getByText('Status: token-verified')).toBeVisible();
+		await page.getByRole('button', { name: 'Pledge recovery', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Pledge recovery' });
+		await expect(dialog.getByRole('button', { name: 'New pledges unavailable' })).toBeDisabled();
 		await expect(
-			pledgeForm.getByRole('alert').filter({ hasText: /not locked to the entered/i })
-		).toBeVisible();
-
-		await page.locator('#pledge-token').fill(correct.token);
-		await page.locator('#pledge-amount').fill('20');
-		await page.getByRole('button', { name: 'Pledge 21 sats' }).click();
-		await expect(pledgeForm.getByRole('alert').filter({ hasText: /exactly 20/i })).toBeVisible();
-
-		await page.locator('#pledge-amount').fill(String(AMOUNT));
-		await page.locator('#pledge-token').fill(wrongMint.token);
-		await expect(
-			pledgeForm.getByRole('alert').filter({ hasText: /does not match bounty mint/i })
-		).toBeVisible();
-
-		await page.locator('#pledge-amount').fill(String(AMOUNT * 2));
-		await page.locator('#pledge-token').fill(duplicate.token);
-		await page.getByRole('button', { name: `Pledge ${AMOUNT * 2} sats` }).click();
-		await expect(
-			pledgeForm.getByRole('alert').filter({ hasText: /duplicate proofs/i })
-		).toBeVisible();
+			dialog.getByRole('button', { name: /Resume saved pledge|Retry exact signed pledge event/ })
+		).toHaveCount(0);
+		await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await page.reload();
+		await expect(page.getByText('Status: token-verified')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Export recovery file' })).toBeVisible();
 		expect(await services.events(PLEDGE_KIND)).toHaveLength(0);
+		expect(financialRequests).toEqual([]);
 	});
 
-	test('counts replayed source proofs once and ignores duplicate source payouts', async ({
-		page,
-		services
-	}) => {
-		const dTag = 'proof-replay';
-		await publishBounty(services, dTag);
-		const token = await services.token({ amount: AMOUNT, paymentPubkey: PAYMENT_KEYS.pledger });
-		const first = await publishPledge(services, dTag, 'pledger', { token: token.token });
-		await publishPledge(services, dTag, 'pledger', { token: token.token });
-		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		await services.spend(token.token);
-		await publishPayout(services, dTag, first.event, solution);
-		await publishPayout(services, dTag, first.event, solution);
-
-		await login(page, 'solver', detailUrl(dTag));
-		const fundedStat = page.getByText('Funded', { exact: true }).locator('..').locator('..');
-		await expect(fundedStat.getByRole('button', { name: `${AMOUNT} sats` })).toBeVisible();
-		await expect(page.getByRole('button', { name: 'Copy Cashu token to clipboard' })).toHaveCount(
-			1
-		);
-	});
-
-	test('blocks release when two solutions have ambiguous quorum winners', async ({
-		page,
-		services
-	}) => {
-		const dTag = 'ambiguous-winner';
-		await publishBounty(services, dTag);
-		await publishPledge(services, dTag);
-		const first = await publishSolution(services, dTag);
-		const second = await publishSolution(services, dTag, 'attacker');
-		await publishVote(services, dTag, first);
-		await publishVote(services, dTag, second);
-		await login(page, 'pledger', detailUrl(dTag));
-		await expect(page.getByRole('heading', { name: `Hermetic bounty ${dTag}` })).toBeVisible();
-		await expect(page.getByRole('button', { name: `Release ${AMOUNT} sats` })).toHaveCount(0);
-		await expect(page.getByText(/Releasing Funds|Consensus Reached/)).toHaveCount(0);
-	});
-
-	test('ignores unauthorized payout redirection, wrong mint/amount, and bounty retraction', async ({
-		page,
-		services
-	}) => {
-		const dTag = 'unauthorized-events';
-		await publishBounty(services, dTag);
-		const source = await publishPledge(services, dTag);
-		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		await publishPayout(services, dTag, source.event, solution, 'attacker');
-		await publishPayout(services, dTag, source.event, solution, 'pledger', {
-			amount: AMOUNT + 1
-		});
-		await publishPayout(services, dTag, source.event, solution, 'pledger', {
-			paymentPubkey: PAYMENT_KEYS.wrong
-		});
-		await publishPayout(services, dTag, source.event, solution, 'pledger', {
-			mintUrl: `${MINT_URL}/wrong`
-		});
-		await services.publish(
-			'attacker',
-			retractionBlueprint({
-				taskAddress: address(dTag),
-				type: 'bounty',
-				creatorPubkey: TEST_PUBKEYS.creator,
-				reason: 'unauthorized cancellation'
-			})
-		);
-
-		await login(page, 'pledger', detailUrl(dTag));
-		await expect(page.getByRole('heading', { name: 'Retraction History' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: `Release ${AMOUNT} sats` })).toBeVisible();
-		await expect(page.getByText(/0 of 1 pledger released/)).toBeVisible();
-	});
-
-	test('does not publish a release while the source proof remains unspent', async ({
-		page,
-		services
-	}) => {
-		const dTag = 'source-unspent';
-		await publishBounty(services, dTag);
-		const source = await publishPledge(services, dTag);
-		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		const replacement = await services.token({
-			amount: AMOUNT,
-			paymentPubkey: PAYMENT_KEYS.solver
-		});
-		await login(page, 'pledger', detailUrl(dTag));
-		await page.getByRole('button', { name: `Release ${AMOUNT} sats` }).click();
-		await page.getByLabel('Solver-locked Minibits payout token').fill(replacement.token);
-		await page.getByRole('button', { name: 'Verify and publish payout' }).click();
-		await expect(
-			page
-				.getByRole('alert')
-				.filter({ hasText: /Revert is not complete/i })
-				.first()
-		).toBeVisible();
-		expect(await services.events(PAYOUT_KIND)).toHaveLength(0);
-		expect((await services.events(PLEDGE_KIND))[0].id).toBe(source.event.id);
-	});
-
-	test('reloads after relay rejection and retries the exact signed payout without another mint spend', async ({
+	test('reloads after relay rejection and retries only the existing signed payout without another mint spend or signature', async ({
 		page,
 		services,
 		context
@@ -495,40 +255,91 @@ test.describe('Adversarial payment and crash boundaries', () => {
 		await publishBounty(services, dTag);
 		const source = await publishPledge(services, dTag);
 		const solution = await publishSolution(services, dTag);
-		await publishVote(services, dTag, solution);
-		await login(page, 'pledger', detailUrl(dTag));
-		await page.getByRole('button', { name: `Release ${AMOUNT} sats` }).click();
-		await services.spend(source.token);
 		const replacement = await services.token({
 			amount: AMOUNT,
 			paymentPubkey: PAYMENT_KEYS.solver
 		});
-		await page.getByLabel('Solver-locked Minibits payout token').fill(replacement.token);
+		const signedEvent = await services.sign(
+			'pledger',
+			payoutBlueprint({
+				bountyAddress: address(dTag),
+				solutionId: solution.id,
+				sourcePledgeId: source.event.id,
+				solverPubkey: solution.pubkey,
+				paymentPubkey: PAYMENT_KEYS.solver,
+				amount: AMOUNT,
+				cashuToken: replacement.token,
+				mintUrl: MINT_URL
+			})
+		);
+		await page.goto('/');
+		await seedJournal(page, [
+			{
+				id: 'existing-signed-payout',
+				schemaVersion: 2,
+				status: 'recovery-required',
+				intent: {
+					kind: 'release',
+					bountyAddress: address(dTag),
+					sourceEventIds: [source.event.id],
+					mintUrl: MINT_URL,
+					amount: AMOUNT,
+					requiresWalletHandoff: false
+				},
+				signedEvent,
+				recovery: { token: replacement.token },
+				createdAt: 1,
+				updatedAt: 1
+			}
+		]);
+		await login(page, 'pledger', detailUrl(dTag));
+		const mintWriteRequests: string[] = [];
+		const signingRequests: string[] = [];
+		page.on('request', (request) => {
+			if (
+				request.url().startsWith(MINT_URL) &&
+				/\/v1\/(swap|mint|melt)(\/|$)/.test(new URL(request.url()).pathname)
+			)
+				mintWriteRequests.push(request.url());
+			if (request.url().endsWith('/fixtures/sign')) signingRequests.push(request.url());
+		});
 		await services.rejectRelay(true);
-		await page.getByRole('button', { name: 'Verify and publish payout' }).click();
+		await page
+			.getByRole('region', { name: 'Payment recovery required' })
+			.getByRole('button', { name: 'Retry exact signed event', exact: true })
+			.click();
 		await expect(
 			page
 				.getByLabel('Notifications')
 				.getByRole('alert')
 				.filter({ hasText: 'No relay accepted the event' })
 		).toBeVisible();
-		await page.reload();
-		await page.getByRole('button', { name: 'Login', exact: true }).first().click();
-		await page.getByRole('button', { name: /Browser Extension/ }).click();
-		await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
+		expect(await services.events(PAYOUT_KIND)).toHaveLength(0);
+		await login(page, 'pledger', detailUrl(dTag));
 		await expect(page.getByText('Status: recovery-required')).toBeVisible();
 		await services.rejectRelay(false);
-		await page.getByRole('button', { name: 'Retry exact signed event' }).click();
+		await page
+			.getByRole('region', { name: 'Payment recovery required' })
+			.getByRole('button', { name: 'Retry exact signed event', exact: true })
+			.click();
 		await expect.poll(async () => (await services.events(PAYOUT_KIND)).length).toBe(1);
+		expect((await services.events(PAYOUT_KIND))[0]).toEqual(signedEvent);
+		await expect(page.getByText('Status: recovery-required')).toHaveCount(0);
+		await expectNoFinancialAuthority(page);
+		expect(mintWriteRequests).toEqual([]);
+		expect(signingRequests).toEqual([]);
 		const stats = await context.request
 			.get(`${MINT_FIXTURE_URL}/fixtures/stats`)
 			.then((response) => response.json());
 		expect(stats.swapCalls).toBe(0);
 	});
 
-	test('preserves every nonterminal payment journal stage across reload', async ({ page }) => {
+	test('preserves every nonterminal journal stage and recovery export across reload without unsigned publication', async ({
+		page,
+		services
+	}) => {
 		await page.goto('/');
-		const statuses = [
+		const statuses: PaymentOperationStatus[] = [
 			'prepared',
 			'awaiting-wallet',
 			'token-verified',
@@ -539,44 +350,41 @@ test.describe('Adversarial payment and crash boundaries', () => {
 			'published',
 			'recovery-required'
 		];
-		await page.evaluate(async (journalStatuses) => {
-			const request = indexedDB.open('bounty.ninja:payment-journal', 2);
-			const database = await new Promise<IDBDatabase>((resolve, reject) => {
-				request.onupgradeneeded = () => {
-					if (!request.result.objectStoreNames.contains('operations')) {
-						request.result.createObjectStore('operations', { keyPath: 'id' });
-					}
-				};
-				request.onsuccess = () => resolve(request.result);
-				request.onerror = () => reject(request.error);
-			});
-			const transaction = database.transaction('operations', 'readwrite');
-			for (const status of journalStatuses) {
-				transaction.objectStore('operations').put({
-					id: `reload-${status}`,
-					schemaVersion: 2,
-					status,
-					intent: {
-						kind: 'release',
-						sourceEventIds: ['a'.repeat(64)],
-						mintUrl: 'http://localhost:3338',
-						amount: 1,
-						requiresWalletHandoff: false
-					},
-					createdAt: 1,
-					updatedAt: 1
-				});
-			}
-			await new Promise<void>((resolve, reject) => {
-				transaction.oncomplete = () => resolve();
-				transaction.onerror = () => reject(transaction.error);
-			});
-			database.close();
-		}, statuses);
+		await seedJournal(
+			page,
+			statuses.map((status) => ({
+				id: `reload-${status}`,
+				schemaVersion: 2,
+				status,
+				intent: {
+					kind: 'release',
+					sourceEventIds: ['a'.repeat(64)],
+					mintUrl: MINT_URL,
+					amount: 1,
+					requiresWalletHandoff: false
+				},
+				recovery: { token: 'cashuB-local-fixture-only' },
+				createdAt: 1,
+				updatedAt: 1
+			}))
+		);
 		await page.reload();
 		await expect(page.getByRole('heading', { name: 'Payment recovery required' })).toBeVisible();
-		for (const status of statuses) {
+		for (const status of statuses)
 			await expect(page.getByText(`Status: ${status}`, { exact: true })).toBeVisible();
-		}
+		await expect(page.getByRole('button', { name: 'Retry exact signed event' })).toHaveCount(0);
+		const downloadPromise = page.waitForEvent('download');
+		await page.getByRole('button', { name: 'Export recovery file' }).first().click();
+		const download = await downloadPromise;
+		expect(download.suggestedFilename()).toMatch(/^bounty-ninja-payment-recovery-reload-.+\.json$/);
+		const stream = await download.createReadStream();
+		if (!stream) throw new Error('Recovery export stream unavailable');
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+		const exported = JSON.parse(Buffer.concat(chunks).toString());
+		expect(exported.recovery.token).toBe('cashuB-local-fixture-only');
+		expect(statuses).toContain(exported.status);
+		expect(await services.events(PLEDGE_KIND)).toHaveLength(0);
+		expect(await services.events(PAYOUT_KIND)).toHaveLength(0);
 	});
 });

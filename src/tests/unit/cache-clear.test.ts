@@ -5,7 +5,11 @@ const { clearCacheMeta } = vi.hoisted(() => ({ clearCacheMeta: vi.fn() }));
 vi.mock('$lib/nostr/cache-meta', () => ({ clearCacheMeta }));
 vi.mock('$lib/nostr/profile-cache', () => ({ clearProfileCache: vi.fn() }));
 vi.mock('$lib/nostr/event-store', () => ({
-	eventStore: { insert$: { subscribe: vi.fn() }, removeByFilters: vi.fn() }
+	eventStore: {
+		insert$: { subscribe: vi.fn() },
+		removeByFilters: vi.fn(),
+		ingestionBudget: { reset: vi.fn() }
+	}
 }));
 vi.mock('$lib/nostr/event-ingestion', () => ({
 	ingestEvent: vi.fn(),

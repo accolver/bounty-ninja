@@ -67,16 +67,17 @@ for accessibility and SEO.
 
 ---
 
-### Requirement: Markdown Component
+### Requirement: MarkdownViewer Component
 
-The component at `src/lib/components/shared/Markdown.svelte` SHALL render
+The component at `src/lib/components/shared/MarkdownViewer.svelte` SHALL render
 sanitized HTML from a markdown string. It MUST accept a `content: string` prop
 via `$props()`.
 
 The component MUST:
 
-1. Parse the markdown string into HTML
-2. Sanitize the HTML output to prevent XSS attacks — all `<script>` tags,
+1. Parse the markdown string into HTML with synchronous `marked.parse`
+2. Pass HTML through `sanitizeHtml` in `src/lib/utils/sanitize.ts` (DOMPurify
+   and safe URL checks) to prevent XSS attacks — all `<script>` tags,
    `onerror`/`onclick`/etc. event handlers, `javascript:` URLs, and `<iframe>`
    elements MUST be stripped
 3. Render the sanitized HTML using Svelte's `{@html}` directive

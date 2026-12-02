@@ -17,6 +17,8 @@ export type ProofIdentity = string & { readonly __proofIdentity: unique symbol }
 
 export type PledgeInvalidReason =
 	| 'wrong_bounty'
+	| 'ownership_unverified'
+	| 'resource_limit'
 	| 'missing_payment_key'
 	| 'decode_failed'
 	| 'wrong_unit'
@@ -56,6 +58,8 @@ export interface PledgeVerification {
 
 export type CashuTokenInvalidReason =
 	| 'decode_failed'
+	| 'ownership_unverified'
+	| 'resource_limit'
 	| 'missing_payment_key'
 	| 'wrong_unit'
 	| 'missing_proofs'

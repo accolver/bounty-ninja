@@ -4,6 +4,10 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import type { BountyStatus } from '$lib/bounty/types';
 	import CoinsIcon from '@lucide/svelte/icons/coins';
+	import {
+		PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+		PROOF_CLAIM_UNAVAILABLE_MESSAGE
+	} from '$lib/cashu/proof-claim-policy';
 
 	const {
 		bountyStatus,
@@ -26,7 +30,16 @@
 	);
 </script>
 
-{#if !canPledge}
+{#if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+	<div class="flex flex-col items-start gap-2">
+		<span class="text-sm text-muted-foreground" title={PROOF_CLAIM_UNAVAILABLE_MESSAGE}>
+			Funding unavailable
+		</span>
+		{#if accountState.isAuthenticated}
+			<Button variant="outline" onclick={onPledge}>Pledge recovery</Button>
+		{/if}
+	</div>
+{:else if !canPledge}
 	<!-- Status does not allow pledging -->
 	<div
 		class="inline-flex items-center gap-2 rounded-md border border-border bg-muted/30 px-4 py-2 text-sm text-muted-foreground"

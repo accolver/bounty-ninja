@@ -13,7 +13,16 @@ import type { CashuTokenVerification } from '$lib/cashu/types';
 
 vi.mock('$lib/utils/env', () => ({ getVoteQuorumFraction: () => 0.66 }));
 
+// Pure-domain arithmetic/structural invariants only. This is not an available
+// protocol or a runtime verifier: the unmocked F2 flow is tested separately in
+// integration/security-claims.test.ts.
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE: true
+}));
+
 import { projectFinancialState } from '$lib/bounty/financial-state';
+import { PROOF_CLAIM_POLICY_VERSION } from '$lib/cashu/proof-claim-policy';
 
 const CREATOR = 'a'.repeat(64);
 const ALICE = 'b'.repeat(64);
@@ -75,7 +84,7 @@ function verification(
 	return {
 		pledgeId: item.id,
 		status,
-		policyVersion: 1,
+		policyVersion: PROOF_CLAIM_POLICY_VERSION,
 		checkedAt: NOW,
 		validUntil: NOW + 300,
 		normalizedMint: 'https://mint.example',
@@ -164,7 +173,7 @@ function payoutVerification(item: ReturnType<typeof payout>): CashuTokenVerifica
 	const identity = `proof-${item.id}` as ProofIdentity;
 	return {
 		status: 'valid',
-		policyVersion: 1,
+		policyVersion: PROOF_CLAIM_POLICY_VERSION,
 		checkedAt: NOW,
 		validUntil: NOW + 300,
 		normalizedMint: 'https://mint.example',
@@ -210,7 +219,7 @@ function input(overrides: Partial<FinancialProjectionInput> = {}): FinancialProj
 	return value;
 }
 
-describe('projectFinancialState', () => {
+describe('projectFinancialState — isolated future authorized-domain invariants', () => {
 	it('counts only current valid pledge value and separates other states', () => {
 		const valid = pledge('1', ALICE, 60, 1);
 		const pending = pledge('2', BOB, 1000, 2);
@@ -242,6 +251,26 @@ describe('projectFinancialState', () => {
 		);
 		expect(projection.validatedFunding).toBe(0);
 		expect(projection.unavailablePledges).toEqual([item]);
+	});
+
+	it('rejects fresh v1 records even when future claim authorization is explicitly enabled', () => {
+		const item = pledge('1', ALICE, 100, 1);
+		const candidate = solution('2', BOB);
+		const projection = projectFinancialState(
+			input({
+				pledges: [item],
+				pledgeVerifications: new Map([
+					[item.id, { ...verification(item, 'valid'), policyVersion: 1 }]
+				]),
+				solutions: [candidate],
+				votes: [vote('3', ALICE, candidate, 'approve', 30)]
+			})
+		);
+		expect(projection.unavailablePledges).toEqual([item]);
+		expect(projection.validatedPledges).toEqual([]);
+		expect(projection.validatedFunding).toBe(0);
+		expect(projection.votingPowerByPubkey.size).toBe(0);
+		expect(projection.consensus.state).toBe('none');
 	});
 
 	it('remains draft with zero validated funding even after the deadline', () => {

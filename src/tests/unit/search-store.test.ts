@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventStore } from 'applesauce-core';
 import { BehaviorSubject, Subject, NEVER } from 'rxjs';
-import type { NostrEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, type NostrEvent } from 'nostr-tools';
 import { BOUNTY_KIND } from '$lib/bounty/kinds';
 
 // Mock the relay pool
@@ -57,6 +57,7 @@ vi.mock('applesauce-relay', () => ({
 	onlyEvents: () => (source: unknown) => source
 }));
 
+const signingKey = generateSecretKey();
 function makeBountyEvent(title: string, topicTags: string[] = ['development']): NostrEvent {
 	const eventTags: string[][] = [
 		['d', 'test-d-tag'],
@@ -68,15 +69,15 @@ function makeBountyEvent(title: string, topicTags: string[] = ['development']): 
 	}
 	eventTags.push(['client', 'bounty.ninja']);
 
-	return {
-		id: 'event-' + Math.random().toString(36).slice(2),
-		pubkey: 'pubkey123',
-		created_at: Math.floor(Date.now() / 1000),
-		kind: BOUNTY_KIND,
-		content: 'A test bounty description',
-		tags: eventTags,
-		sig: 'sig123'
-	};
+	return finalizeEvent(
+		{
+			created_at: Math.floor(Date.now() / 1000),
+			kind: BOUNTY_KIND,
+			content: 'A test bounty description',
+			tags: eventTags
+		},
+		signingKey
+	);
 }
 
 describe('SearchStore', () => {

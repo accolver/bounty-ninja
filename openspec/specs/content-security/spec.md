@@ -2,10 +2,10 @@
 
 ### Requirement: XSS-Safe Markdown Sanitization
 
-The `Markdown.svelte` component MUST sanitize all rendered HTML output using
-DOMPurify before inserting it into the DOM. The markdown rendering pipeline
-SHALL be: raw markdown string -> markdown-to-HTML parser -> DOMPurify
-sanitization -> DOM insertion. DOMPurify MUST be configured to strip all
+The `MarkdownViewer.svelte` component MUST sanitize all rendered HTML output
+through `src/lib/utils/sanitize.ts` before inserting it into the DOM. The pipeline
+SHALL be: raw markdown -> `marked.parse(content, { async: false })` -> DOMPurify
+with safe URL checks -> Svelte `{@html}`. DOMPurify MUST be configured to strip all
 `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, and `<style>` tags.
 Event handler attributes (`onclick`, `onerror`, `onload`, etc.) MUST be stripped
 from all elements.
@@ -20,8 +20,8 @@ from all elements.
 
 - **WHEN** a task's `content` field contains
   `<img src="x" onerror="alert('xss')">`
-- **THEN** the rendered output SHALL contain the `<img>` tag with the `src`
-  attribute
+- **THEN** the rendered output MAY retain the `<img>` tag but SHALL remove its
+  unsafe relative `src` attribute
 - **AND** the `onerror` attribute SHALL be stripped
 
 #### Scenario: Markdown link with javascript protocol is neutralized
@@ -43,7 +43,7 @@ from all elements.
 - **WHEN** a task's `content` field contains standard markdown (headings,
   bold, italic, code blocks, links, images, lists, tables)
 - **THEN** all standard markdown elements SHALL render correctly
-- **AND** external image URLs SHALL render as `<img>` tags
+- **AND** safe HTTPS image URLs SHALL render as `<img>` tags
 - **AND** external links SHALL render as `<a>` tags with `target="_blank"` and
   `rel="noopener noreferrer"`
 
@@ -53,16 +53,20 @@ DOMPurify SHALL be configured with the following options:
 
 - `ALLOWED_TAGS`: Standard HTML elements produced by markdown rendering (p,
   h1-h6, a, img, ul, ol, li, code, pre, blockquote, table, thead, tbody, tr, th,
-  td, em, strong, del, br, hr, details, summary)
-- `ALLOWED_ATTR`: `href`, `src`, `alt`, `title`, `class`, `id`, `target`, `rel`
+  td, em, strong, b, i, u, s, del, br, hr, span, div, sup, sub, details, summary)
+- `ALLOWED_ATTR`: `href`, `src`, `alt`, `title`, `class`, `id`, `target`, `rel`,
+  `width`, `height`
 - `ALLOW_DATA_ATTR`: `false`
-- `ADD_ATTR`: `["target"]` (for links opening in new tab)
 - `FORBID_TAGS`:
   `["script", "iframe", "object", "embed", "form", "style", "input",
   "textarea", "select", "button"]`
 - `FORBID_ATTR`:
   `["onerror", "onclick", "onload", "onmouseover", "onfocus",
   "onblur"]`
+
+The `afterSanitizeAttributes` hook SHALL pass links and images through
+`safeEventUrl` with their respective contexts, remove unsafe `href`/`src`, and
+give safe links `target="_blank"` and `rel="noopener noreferrer"`.
 
 #### Scenario: Data attributes are stripped
 

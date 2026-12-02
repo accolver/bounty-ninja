@@ -1,7 +1,10 @@
-import type { Filter, NostrEvent } from 'nostr-tools';
-import type { Subscription } from 'rxjs';
+import { matchFilter, type Filter, type NostrEvent } from 'nostr-tools';
+import { Subscription } from 'rxjs';
 import { pool } from '$lib/nostr/relay-pool';
-import { ingestEvent } from '$lib/nostr/event-ingestion';
+import { ingestEvent, validateIncomingEvent } from '$lib/nostr/event-ingestion';
+import { ingestionCapacity$ } from '$lib/nostr/event-store';
+import type { FinancialCoverage, RelayCoverage, CoverageStatus } from '../financial-relay';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 import {
 	PAYOUT_KIND,
 	PLEDGE_KIND,
@@ -11,80 +14,196 @@ import {
 } from '$lib/bounty/kinds';
 import { getDefaultRelays } from '$lib/utils/env';
 
+export type { FinancialCoverage } from '../financial-relay';
+export const FINANCIAL_QUERY_TIMEOUT_MS = 10_000;
+
 function createLoader(
 	filter: Filter,
 	relayUrls: readonly string[],
-	onComplete: () => void,
-	minimumEose = relayUrls.length
+	onCoverage: (coverage: FinancialCoverage) => void
 ): { unsubscribe(): void } {
-	const subscriptions: Subscription[] = [];
-	const eoseRelays = new Set<string>();
+	const subscriptions = new Subscription();
+	const states: Record<string, RelayCoverage> = {};
+	const timers = new Map<string, ReturnType<typeof setTimeout>>();
 	let active = true;
-
-	const recordEose = (url: string) => {
-		if (!active || eoseRelays.has(url)) return;
-		eoseRelays.add(url);
-		if (eoseRelays.size === minimumEose) onComplete();
+	let terminal = false;
+	let events = 0;
+	let bytes = 0;
+	const urls = [...new Set(relayUrls)];
+	for (const url of urls) states[url] = { generation: 0, status: 'loading' };
+	const emit = () => {
+		if (!active) return;
+		const values = Object.values(states);
+		const ready = values.length > 0 && values.every((state) => state.status === 'ready');
+		const status = ready
+			? 'ready'
+			: ((['truncated', 'timed-out', 'disconnected', 'loading'] as const).find((status) =>
+					values.some((state) => state.status === status)
+				) ?? 'disconnected');
+		onCoverage({
+			ready,
+			status,
+			relays: Object.fromEntries(Object.entries(states).map(([url, state]) => [url, { ...state }]))
+		});
 	};
-
-	for (const url of relayUrls) {
+	const clearTimers = () => {
+		for (const timer of timers.values()) clearTimeout(timer);
+		timers.clear();
+	};
+	const stop = (url: string, status: CoverageStatus) => {
+		if (!active || terminal) return;
+		terminal = true;
+		// Stopping this query closes every relay subscription, including peers
+		// which previously sent EOSE. Their live coverage is no longer ready.
+		for (const relay of Object.keys(states)) {
+			states[relay] = { ...states[relay], status: 'disconnected' };
+		}
+		states[url] = { generation: states[url]?.generation ?? 0, status };
+		clearTimers();
+		emit();
+		subscriptions.unsubscribe();
+	};
+	emit();
+	let admissionGeneration: number | undefined;
+	subscriptions.add(
+		ingestionCapacity$.subscribe((capacity) => {
+			// A reset means previously covered evidence was removed. Require a new
+			// loader, even if the reset restores admission headroom.
+			if (
+				capacity.exhausted ||
+				(admissionGeneration !== undefined && admissionGeneration !== capacity.generation)
+			) {
+				stop(urls[0] ?? 'admission', 'truncated');
+			}
+			admissionGeneration = capacity.generation;
+		})
+	);
+	for (const url of urls) {
+		if (terminal) break;
 		try {
 			const subscription = pool
 				.relay(url)
-				.subscription(filter)
+				.financialMessages(filter, (state) => {
+					if (!active || terminal || state.generation < states[url].generation) return;
+					states[url] = state;
+					if (state.status === 'truncated') {
+						stop(url, 'truncated');
+						return;
+					}
+					if (state.status === 'loading') {
+						clearTimeout(timers.get(url));
+						const generation = state.generation;
+						timers.set(
+							url,
+							setTimeout(() => {
+								if (states[url].generation === generation) stop(url, 'timed-out');
+							}, FINANCIAL_QUERY_TIMEOUT_MS)
+						);
+					}
+					emit();
+				})
 				.subscribe({
-					next(response: NostrEvent | 'EOSE') {
-						if (response === 'EOSE') recordEose(url);
-						else ingestEvent(response, 'relay');
+					next(message) {
+						if (!active || terminal) return;
+						if (message[0] === 'EOSE' && message.length === 2) {
+							// A lost generation is never resurrected by a late frame.
+							if (states[url].status !== 'loading') return;
+							clearTimeout(timers.get(url));
+							states[url] = { ...states[url], status: 'ready' };
+							emit();
+							return;
+						}
+						if (message[0] !== 'EVENT') return;
+						// Count all attempted events, including duplicates, invalid and off-filter
+						// payloads. No cryptographic work occurs before these query budgets.
+						events++;
+						let size: number;
+						try {
+							size = new TextEncoder().encode(JSON.stringify(message)).byteLength;
+						} catch {
+							stop(url, 'truncated');
+							return;
+						}
+						bytes += size;
+						if (
+							events > SECURITY_LIMITS.maxQueryEvents ||
+							bytes > SECURITY_LIMITS.maxQueryBytes ||
+							size > SECURITY_LIMITS.maxRelayMessageBytes
+						) {
+							stop(url, 'truncated');
+							return;
+						}
+						const event = message[2] as NostrEvent;
+						try {
+							if (
+								event &&
+								new TextEncoder().encode(JSON.stringify(event)).byteLength >
+									SECURITY_LIMITS.maxEventBytes
+							) {
+								stop(url, 'truncated');
+								return;
+							}
+							// Shape failures from untrusted JSON must not escape the callback.
+							if (!event || !Array.isArray(event.tags) || !matchFilter(filter, event)) return;
+							const accepted = ingestEvent(event, 'relay');
+							// Valid-but-not-admitted means residency/capacity loss, not a bad
+							// signature. Such history cannot be declared complete.
+							if (!accepted && validateIncomingEvent(event).valid) stop(url, 'truncated');
+						} catch {
+							// Reject malformed payloads without terminating later delivery.
+						}
 					},
-					error() {}
+					error() {
+						stop(url, 'disconnected');
+					},
+					complete() {
+						stop(url, 'disconnected');
+					}
 				});
-			subscriptions.push(subscription);
+			subscriptions.add(subscription);
 		} catch {
-			// Connection failures are incomplete, never equivalent to EOSE.
+			stop(url, 'disconnected');
 		}
 	}
-
 	return {
 		unsubscribe() {
 			active = false;
-			for (const subscription of subscriptions) subscription.unsubscribe();
+			clearTimers();
+			subscriptions.unsubscribe();
 		}
 	};
 }
 
-/** Load one bounty's projection inputs and report bounded EOSE completeness. */
+/** Readiness covers only these relays/filters, never proves network-wide truth. */
 export function createRelatedEventsLoader(
 	bountyAddress: string,
 	relayUrls: readonly string[],
-	onSettled: () => void
-): { unsubscribe(): void } {
+	onCoverage: (coverage: FinancialCoverage) => void
+) {
 	return createLoader(
 		{
 			kinds: [PLEDGE_KIND, SOLUTION_KIND, VOTE_KIND, PAYOUT_KIND, RETRACTION_KIND],
 			'#a': [bountyAddress]
 		},
 		relayUrls,
-		onSettled
+		onCoverage
 	);
 }
 
-/** Load projection inputs for the bounded home feed. */
 export function createAllRelatedEventsLoader(
-	onComplete: () => void,
+	onCoverage: (coverage: FinancialCoverage) => void,
 	relayUrls: readonly string[] = getDefaultRelays()
-): { unsubscribe(): void } {
+) {
 	return createLoader(
 		{ kinds: [PLEDGE_KIND, SOLUTION_KIND, VOTE_KIND, PAYOUT_KIND, RETRACTION_KIND] },
 		relayUrls,
-		onComplete
+		onCoverage
 	);
 }
 
-/** Load every financial proof claim needed for cross-bounty replay exclusion. */
 export function createGlobalProofOwnershipLoader(
 	relayUrls: readonly string[],
-	onComplete: () => void
-): { unsubscribe(): void } {
-	return createLoader({ kinds: [PLEDGE_KIND, PAYOUT_KIND] }, relayUrls, onComplete);
+	onCoverage: (coverage: FinancialCoverage) => void
+) {
+	return createLoader({ kinds: [PLEDGE_KIND, PAYOUT_KIND] }, relayUrls, onCoverage);
 }

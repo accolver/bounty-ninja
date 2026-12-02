@@ -6,14 +6,18 @@ The system SHALL provide a `VoteButton.svelte` component at
 `src/lib/components/voting/VoteButton.svelte` that allows pledgers to cast
 approve or reject votes on solutions. The component SHALL render two buttons:
 "Approve" and "Reject". The component SHALL use Svelte 5 runes for all reactive
-state.
+state. Financial eligibility SHALL use the shared authorized projection, not
+raw pledge event presence. Under claim policy version 2, ordinary public token
+claims are unavailable/unverified and have zero voting power; they cannot enable
+voting or consensus. The eligible scenarios below require authorization that is
+currently unavailable for those claims.
 
 #### Scenario: VoteButton for eligible pledger
 
-- **WHEN** an authenticated user who has published at least one Kind 73002
-  pledge for the task views a solution
+- **WHEN** an authenticated user with positive authorized, validated Kind 7302
+  funding and complete scoped financial coverage views an eligible solution
 - **THEN** the VoteButton SHALL render enabled "Approve" and "Reject" buttons
-- **AND** the user's vote weight (their total pledge amount) SHALL be displayed
+- **AND** the user's trusted vote weight SHALL be displayed
 
 #### Scenario: VoteButton for non-pledger
 
@@ -33,15 +37,15 @@ state.
 - **WHEN** a user who has already voted on a solution views the VoteButton
 - **THEN** the button corresponding to their current vote SHALL be visually
   highlighted (active state)
-- **AND** clicking the opposite button SHALL allow them to change their vote
+- **AND** while still eligible, clicking the opposite button SHALL allow a vote change
   (publish a new Kind 1018 event)
 
 ### Requirement: Voting Eligibility Enforcement
 
-Only pubkeys that have published at least one Kind 73002 pledge event for the
-specific task SHALL be eligible to vote. This is enforced client-side by
-checking the `EventStore` for matching pledge events. See PRD Section 6.5 and
-PRD Section 14.2.
+Only pubkeys with positive authorized funding in the shared financial projection
+for the specific bounty SHALL be eligible. A Kind 7302 event, matching public
+payment key, issuance evidence, or scoped relay EOSE is insufficient to establish
+claim ownership. See `token-validation` for the current fail-closed policy.
 
 **Note:** Relays will accept any Kind 1018 event regardless of pledger status.
 Eligibility enforcement is client-side only — the app validates on read by
@@ -51,16 +55,15 @@ limitation documented in PRD Section 22.1.
 #### Scenario: Pledger eligibility check
 
 - **WHEN** a Kind 1018 vote event is received
-- **THEN** the system SHALL look up the voter's pubkey in the set of Kind 73002
-  pledge events for the referenced task
-- **AND** if the voter has no matching pledge, the vote SHALL be assigned zero
+- **THEN** the system SHALL look up the voter's pubkey in the authorized voting
+  power projection for the referenced bounty
+- **AND** if the voter has no trusted funding, the vote SHALL be assigned zero
   weight and excluded from the tally
 
 #### Scenario: Multiple pledges from same pubkey
 
-- **WHEN** a voter has published multiple Kind 73002 pledges for the same task
-- **THEN** the voter's total pledge amount SHALL be the sum of all their pledge
-  amounts
+- **WHEN** a voter has multiple Kind 7302 pledges for the same bounty
+- **THEN** only authorized, active validated funding SHALL be summed
 - **AND** the vote weight SHALL be `totalPledgeAmount` (linear)
 
 ### Requirement: Kind 1018 Vote Event Construction
@@ -95,8 +98,9 @@ defined in PRD Section 6.5:
 ### Requirement: Vote Deduplication
 
 Each pubkey MAY vote once per solution. If a pubkey publishes multiple Kind 1018
-events for the same solution, the latest event (by `created_at`) SHALL be the
-canonical vote. Earlier votes SHALL be superseded. See PRD Section 6.5.
+events for the same solution, the latest event by deterministic `(created_at, id)`
+ordering SHALL be the canonical vote. Earlier votes SHALL be superseded. This
+vote ordering SHALL NOT determine proof ownership.
 
 #### Scenario: Voter changes their vote
 
@@ -117,13 +121,13 @@ canonical vote. Earlier votes SHALL be superseded. See PRD Section 6.5.
 
 ### Requirement: Linear Weighted Vote Tally
 
-Vote weight SHALL be calculated as `pledgeAmountInSats` (linear: 1 sat = 1 vote
-weight) per PRD Section 10.2. The tally SHALL use the `tallyVotes()` function
-from `src/lib/task/voting.ts`.
+Vote weight SHALL be calculated from authorized funding in sats (linear:
+1 trusted sat = 1 vote weight). The tally SHALL use `tallyVotes()` from
+`src/lib/bounty/voting.ts`, never raw public claimed amounts.
 
 #### Scenario: Vote weight calculation
 
-- **WHEN** a voter has pledged 10,000 sats to the task
+- **WHEN** a voter has 10,000 sats of authorized funding in the projection
 - **THEN** their vote weight SHALL be `10000`
 
 #### Scenario: Zero pledge amount
@@ -134,10 +138,10 @@ from `src/lib/task/voting.ts`.
 
 #### Scenario: Quorum determination
 
-- **WHEN** the total pledged amount for a task is 40,000 sats
-- **THEN** the quorum threshold SHALL be `40000 * 0.5` = 20000
+- **WHEN** authorized projected funding is 40,000 sats with the default 66% quorum
+- **THEN** the quorum threshold SHALL be `40000 * 0.66` = 26400
 - **AND** a solution is "approved" when total approve weight > total reject
-  weight AND total approve weight >= 20000
+  weight AND total approve weight >= 26400
 
 ### Requirement: Real-Time Vote Tally Updates
 
@@ -156,15 +160,16 @@ Svelte 5 `$derived` runes.
 
 #### Scenario: Consensus reached
 
-- **WHEN** a solution's approve weight exceeds the quorum threshold and exceeds
-  reject weight
-- **THEN** the `VoteResults` component SHALL display: "Solution approved!
-  Awaiting payout from task creator."
-- **AND** the task creator SHALL see a "Trigger Payout" button
+- **WHEN** exactly one solution meets quorum using authorized voting power and
+  complete scoped financial coverage
+- **THEN** release SHALL be pledger-controlled, one source at a time
+- **AND** the creator SHALL NOT gain control of another pledger's proofs
+- **AND** unavailable claim authorization or ambiguous consensus SHALL block
+  release starts
 
 ### Requirement: Vote Publishing and Optimistic Update
 
-After event construction, the system SHALL sign the vote event via NIP-07,
+After event construction, the system SHALL sign via an active matching NIP-07 or NIP-46 signer,
 publish to all connected relays, and optimistically update the local
 `EventStore`.
 
@@ -172,6 +177,6 @@ publish to all connected relays, and optimistically update the local
 
 - **WHEN** a pledger casts a vote
 - **THEN** the system SHALL: (1) construct the Kind 1018 event, (2) sign via
-  NIP-07, (3) add to `EventStore` optimistically, (4) publish to all relays
+  NIP-07 or NIP-46, (3) add to `EventStore` optimistically, (4) publish to all relays
 - **AND** the vote tally SHALL update immediately in the UI
 - **AND** a success toast SHALL display: "Vote submitted!"

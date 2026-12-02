@@ -12,6 +12,7 @@
 import type { Proof, Token } from '@cashu/cashu-ts';
 import { getCashu } from './lazy';
 import type { TokenInfo } from './types';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 /**
  * Encode proofs into a Cashu v4 token string.
@@ -22,6 +23,7 @@ import type { TokenInfo } from './types';
  * @returns Encoded token string (cashuB...).
  */
 export async function encodeToken(proofs: Proof[], mint: string, memo?: string): Promise<string> {
+	if (proofs.length > SECURITY_LIMITS.maxTokenProofs) throw new Error('Too many token proofs');
 	const { getEncodedTokenV4 } = await getCashu();
 	const token: Token = {
 		mint,
@@ -29,22 +31,37 @@ export async function encodeToken(proofs: Proof[], mint: string, memo?: string):
 		unit: 'sat',
 		...(memo ? { memo } : {})
 	};
-	return getEncodedTokenV4(token);
+	const encoded = getEncodedTokenV4(token);
+	if (encoded.length > SECURITY_LIMITS.maxTokenCharacters) throw new Error('Token is too large');
+	return encoded;
 }
 
 /**
  * Decode a Cashu token string into its constituent parts.
  *
- * Handles malformed tokens gracefully by returning null and logging a warning.
+ * Rejects oversized input before loading the decoder. Errors are never logged:
+ * library exceptions can contain bearer tokens or proof secrets.
  *
  * @param tokenStr - Encoded Cashu token string (cashuA... or cashuB...).
  * @returns Decoded TokenInfo or null if the token is invalid.
  */
 export async function decodeToken(tokenStr: string): Promise<TokenInfo | null> {
+	if (typeof tokenStr !== 'string' || tokenStr.length > SECURITY_LIMITS.maxTokenCharacters) {
+		return null;
+	}
 	try {
 		const { getDecodedToken } = await getCashu();
 		const decoded = getDecodedToken(tokenStr);
+		if (
+			!Array.isArray(decoded.proofs) ||
+			decoded.proofs.length === 0 ||
+			decoded.proofs.length > SECURITY_LIMITS.maxTokenProofs ||
+			decoded.proofs.some((proof) => !Number.isSafeInteger(proof.amount) || proof.amount <= 0)
+		) {
+			return null;
+		}
 		const amount = decoded.proofs.reduce((sum, p) => sum + p.amount, 0);
+		if (!Number.isSafeInteger(amount) || amount <= 0) return null;
 
 		return {
 			mint: decoded.mint,
@@ -53,9 +70,7 @@ export async function decodeToken(tokenStr: string): Promise<TokenInfo | null> {
 			memo: decoded.memo,
 			unit: decoded.unit
 		};
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		console.warn(`[cashu/token] Failed to decode token: ${message}`);
+	} catch {
 		return null;
 	}
 }
@@ -63,21 +78,13 @@ export async function decodeToken(tokenStr: string): Promise<TokenInfo | null> {
 /**
  * Compute the total satoshi amount from a Cashu token string.
  *
- * Returns 0 for malformed tokens with a console warning.
+ * Returns 0 for malformed or over-budget tokens without exposing decoder errors.
  *
  * @param tokenStr - Encoded Cashu token string.
  * @returns Total amount in satoshis, or 0 if the token is invalid.
  */
 export async function getTokenAmount(tokenStr: string): Promise<number> {
-	try {
-		const { getDecodedToken } = await getCashu();
-		const decoded = getDecodedToken(tokenStr);
-		return decoded.proofs.reduce((sum, p) => sum + p.amount, 0);
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		console.warn(`[cashu/token] Failed to get token amount: ${message}`);
-		return 0;
-	}
+	return (await decodeToken(tokenStr))?.amount ?? 0;
 }
 
 /**
@@ -139,6 +146,9 @@ export async function validateAntiSpamFee(
 		return { valid: true };
 	}
 
+	if (tokenStr.length > SECURITY_LIMITS.maxTokenCharacters) {
+		return { valid: false, error: 'Token is too large' };
+	}
 	const trimmed = tokenStr.trim();
 
 	// Empty token when fee is required

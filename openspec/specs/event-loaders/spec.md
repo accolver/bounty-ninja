@@ -33,7 +33,7 @@ The loader MUST subscribe to all connected relays using the filter
 ### Requirement: Pledge Loader
 
 The module at `src/lib/nostr/loaders/pledge-loader.ts` SHALL export a function
-that creates a loader for Kind 73002 pledge events filtered by a specific task
+that creates a loader for Kind 7302 pledge events filtered by a specific task
 address (`#a` tag). The loader MUST add received events to the singleton
 `EventStore`.
 
@@ -44,12 +44,12 @@ function createPledgeLoader(taskAddress: string): Subscription;
 #### Scenario: Pledge loader filters by task address
 
 - **WHEN** `createPledgeLoader("37300:pubkey:task-1")` is called
-- **THEN** the subscription filter MUST include `kinds: [73002]` and
+- **THEN** the subscription filter MUST include `kinds: [7302]` and
   `"#a": ["37300:pubkey:task-1"]`
 
 #### Scenario: Pledge events are added to EventStore
 
-- **WHEN** a Kind 73002 event is received matching the task address
+- **WHEN** a Kind 7302 event is received matching the task address
 - **THEN** it MUST be added to the singleton `EventStore`
 
 ---
@@ -57,7 +57,7 @@ function createPledgeLoader(taskAddress: string): Subscription;
 ### Requirement: Solution Loader
 
 The module at `src/lib/nostr/loaders/solution-loader.ts` SHALL export a function
-that creates a loader for Kind 73001 solution events filtered by task address.
+that creates a loader for Kind 7301 solution events filtered by task address.
 
 ```typescript
 function createSolutionLoader(taskAddress: string): Subscription;
@@ -66,12 +66,12 @@ function createSolutionLoader(taskAddress: string): Subscription;
 #### Scenario: Solution loader filters by task address
 
 - **WHEN** `createSolutionLoader("37300:pubkey:task-1")` is called
-- **THEN** the subscription filter MUST include `kinds: [73001]` and
+- **THEN** the subscription filter MUST include `kinds: [7301]` and
   `"#a": ["37300:pubkey:task-1"]`
 
 #### Scenario: Solution events are added to EventStore
 
-- **WHEN** a Kind 73001 event is received matching the task address
+- **WHEN** a Kind 7301 event is received matching the task address
 - **THEN** it MUST be added to the singleton `EventStore`
 
 ---
@@ -141,3 +141,29 @@ closed.
   task address
 - **THEN** each MUST operate independently and each MUST be independently
   unsubscribable
+
+### Requirement: Wire-Evidenced Financial Coverage
+
+`src/lib/nostr/loaders/related-events-loader.ts` and
+`src/lib/nostr/financial-relay.ts` SHALL track each selected relay's current
+subscription generation. Financial readiness SHALL require real wire `EOSE`
+matching that subscription from every selected relay. Library-synthesized EOSE,
+timeout, stream completion, disconnect, `CLOSED`, stale-generation frames, and
+truncated/admission-limited history SHALL
+NOT establish readiness. Disconnects invalidate readiness; reconnects require
+fresh wire evidence.
+
+Coverage SHALL be described as selected-relay/filter coverage only. Cross-bounty
+pledge/payout queries do not establish network-wide truth or ownership, even
+when issued without a result limit. Ready coverage SHALL NOT override the
+unavailable proof-claim authorization policy in `token-validation`.
+
+#### Scenario: One selected relay is silent
+
+- **WHEN** other selected relays return real EOSE but one times out
+- **THEN** coverage SHALL remain incomplete and confer no financial authority
+
+#### Scenario: Late EOSE after reconnect
+
+- **WHEN** an EOSE frame belongs to a previous subscription generation
+- **THEN** it SHALL NOT complete the current query

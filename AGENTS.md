@@ -1,8 +1,8 @@
 # AGENTS.md — Bounty.ninja
 
-AI agents: read this first. Keep changes aligned with `PRD.md` when protocol or
-product behavior is unclear, but prefer the current source when this file and
-code disagree.
+AI agents: read this first. Prefer current source and the canonical specs under
+`openspec/specs/` over historical `PRD.md` behavior. For payment trust boundaries,
+read `docs/PROOF-CLAIM-AUTHORIZATION.md` and `docs/NUT11-POLICY.md`.
 
 ## Product in one paragraph
 
@@ -16,10 +16,10 @@ Cloudflare Pages.
 
 - **Runtime/package manager:** Bun only (`bun install`, `bun add`, `bun run`). No
   npm/yarn/pnpm.
-- **App:** SvelteKit 2 + Svelte 5 runes, TypeScript strict, Vite 7,
+- **App:** SvelteKit 2 + Svelte 5 runes, TypeScript strict, Vite 8,
   `@sveltejs/adapter-static` with `fallback: 'index.html'`.
 - **UI:** Tailwind CSS 4 (`@tailwindcss/vite`), bits-ui/shadcn-style components,
-  `@lucide/svelte`, Milkdown/Crepe markdown editor.
+  `@lucide/svelte`, textarea-based Markdown editor, `marked` + DOMPurify viewer.
 - **Nostr:** Applesauce v5 (`applesauce-core`, `-relay`, `-loaders`, `-signers`,
   `-accounts`, `-actions`) plus `nostr-tools` types and `nostr-idb` cache.
 - **Cashu:** `@cashu/cashu-ts` v3.
@@ -44,24 +44,44 @@ Cloudflare Pages.
 - Production payment writes default to disabled through
   `PUBLIC_PAYMENT_WRITES_ENABLED`. Do not bypass this gate or imply payments are
   approved for real funds.
+- F2 fails closed independently of that flag: `proof-claim-policy.ts` uses
+  `PROOF_CLAIM_POLICY_VERSION = 2` and
+  `PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`. Ordinary public token claims
+  are unavailable/unverified and carry zero trusted funding, voting, consensus,
+  settlement, completion, or payment-derived reputation authority. New pledge
+  and release starts are blocked; existing journal recovery is preserved.
 - The supported flow is a manual Minibits handoff. Pledges are exact-amount,
   DLEQ-verified P2PK tokens locked to the pledger's dedicated Cashu payment key.
+  This describes the wallet handoff and token policy, not an available ownership
+  attestation. Minibits v0.4.4-beta.1 at
+  `fd033a38ca7e726ca592aa3c6f765eb4414da014` provides no supported binding of a
+  public proof to a Nostr claimant and bounty. Do not invent signing or memo
+  binding features; DLEQ issuance and NUT-07 spend state do not prove that binding.
 - Every proof must match the exact mint/keyset and NUT-11 policy: unit `sat`,
   unspent and unique, no locktime or refund keys, and exactly one permanently
   required `SIG_INPUTS` signature.
-- After consensus, each pledger manually creates one exact solver-locked output
-  per source pledge. The app does not swap tokens, sign proofs, or force release.
+- The release model is one exact solver-locked output per source pledge after
+  authorized consensus. Its prerequisites are unavailable under the current
+  claim policy. The supported UI does not swap tokens, sign proofs, or force release.
+- Relay readiness requires real wire EOSE for the current subscription generation
+  from every selected relay. It covers only those relays and filters, never
+  network-wide truth or proof ownership. Timeouts, synthetic EOSE, disconnects,
+  and truncated history cannot confer authority.
 
 ### Privacy and signing
 
 - Nostr events are public. Do not imply private user content.
 - Never log private keys, nsecs, Cashu bearer tokens, or full sensitive payloads.
-- Current login methods are NIP-07 extension, nsec memory-only signer, and NIP-46
-  bunker. Preserve the rule that nsec/private signer material is not persisted.
+- Current login methods are NIP-07 extension and NIP-46 bunker. There is no nsec
+  login or private-key input. Only a remembered public identity is persisted;
+  it is display/reconnect state, not authentication. Writes require an active
+  matching signer; bunker connection credentials remain session-only.
 - Cashu tokens are bearer instruments. Treat token display/storage changes as
   security-sensitive and warn users where appropriate.
-- Rendered Markdown must go through the sanitizer (`src/lib/utils/sanitize.ts`,
-  DOMPurify). Validate Nostr event signatures and tags before trusting events.
+- `MarkdownViewer.svelte` parses with `marked` and passes HTML through
+  `src/lib/utils/sanitize.ts` (DOMPurify and safe URL checks) before `{@html}`.
+  Validate Nostr event signatures and tags before trusting events; a valid Nostr
+  signature does not establish Cashu claim authorization.
 
 ### Svelte 5 only
 
@@ -130,8 +150,8 @@ Important implementation anchors:
 - Local relay tasks use Docker/strfry on `ws://localhost:10547`; `mise run
 relay:nak` is a lightweight alternative, but note the existing comment that
   `nak serve` truncates kinds greater than 65535.
-- Vite currently **does not exclude** `@noble/*` from `optimizeDeps`; the config
-  says Vite 7 handles them correctly when prebundled.
+- Vite currently **does not exclude** `@noble/*` from `optimizeDeps`; preserve
+  prebundling unless a verified dependency issue requires changing it.
 
 ## Styling and UI rules
 

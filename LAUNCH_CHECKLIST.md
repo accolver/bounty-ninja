@@ -9,6 +9,32 @@ Do not use real funds for qualification. Use disposable test funds and wallets.
 Do not place identity keys, payment keys, Cashu tokens/proofs, or secret URLs in
 issues, logs, screenshots, or reports.
 
+## Proof-Claim Ownership Authorization — Blocking Gate
+
+Current F2 fallback: proof-claim policy version 2 has
+`PROOF_CLAIM_AUTHORIZATION_AVAILABLE=false`. Minibits v0.4.4-beta.1 at
+`fd033a38ca7e726ca592aa3c6f765eb4414da014` has no supported ownership attestation.
+Ordinary public token claims have zero trusted financial authority; new pledge
+and release starts remain blocked even if the payment-write flag is enabled.
+Existing journal recovery remains available under its checks. Evidence and
+future review requirements: [Public Proof-Claim Authorization](docs/PROOF-CLAIM-AUTHORIZATION.md).
+
+- [ ] Identify and independently review a real external-wallet producer for
+      authenticated claimant/bounty/proof binding and payout source/winner/output
+      binding. A token memo, DLEQ, NUT-07 state, or Nostr payment tag is insufficient.
+- [ ] Verify adversarial copy/replay/substitution cases and denial behavior across
+      identities, bounties, mints, and pledge/payout roles. Do not use timestamps,
+      first-seen precedence, or spend witnesses as ownership evidence.
+- [ ] Review legacy-unverified migration, policy-version cache invalidation, and
+      recovery preservation; old claims and cached success must not be grandfathered.
+- [ ] Verify real wire EOSE per selected relay/filter/current generation, failure
+      invalidation, and bounded ingestion. Record this as scoped coverage, not
+      global truth or ownership authorization.
+- [ ] Retain the fail-closed policy until the producer, verifier, migration, and
+      interoperability evidence pass review. Only then review an explicit policy
+      enablement change alongside all other gates below; this checklist is not a
+      deployable attestation protocol.
+
 ## Test-Funds Beta
 
 - [ ] Name the beta owner, approved mint/version, app commit/artifact, test-fund

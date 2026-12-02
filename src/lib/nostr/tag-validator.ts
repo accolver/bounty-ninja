@@ -13,6 +13,7 @@ import { getTagValue } from '$lib/nostr/nostr-tags';
 import { CLIENT_TAG } from '$lib/utils/constants';
 import { safeEventUrl } from '$lib/utils/safe-event-url';
 import { isCompressedPubkey, isXOnlyPubkey } from '$lib/cashu/p2pk';
+import { inspectEventShape } from './ingestion-budget';
 
 const DOMAIN_KINDS = new Set([
 	BOUNTY_KIND,
@@ -86,7 +87,7 @@ export interface TagValidationResult {
  */
 function isPositiveInteger(value: string): boolean {
 	const num = parseInt(value, 10);
-	return !Number.isNaN(num) && num > 0 && String(num) === value;
+	return Number.isSafeInteger(num) && num > 0 && String(num) === value;
 }
 
 /**
@@ -373,7 +374,10 @@ function validateReputationTags(event: NostrEvent): string[] {
  * Validates all bounty-related kinds (37300, 7301, 7302, 1018, 7304, 7305, 7306).
  * Unknown kinds pass validation (no required tags enforced).
  */
-export function validateEventTags(event: NostrEvent): TagValidationResult {
+export function validateEventTags(input: unknown): TagValidationResult {
+	const shape = inspectEventShape(input);
+	if (!shape) return { valid: false, errors: ['Malformed or oversized event'] };
+	const event = shape.event;
 	let errors: string[];
 
 	switch (event.kind) {
@@ -403,13 +407,6 @@ export function validateEventTags(event: NostrEvent): TagValidationResult {
 			errors = [];
 	}
 
-	if (errors.length > 0) {
-		console.warn(
-			`[tag-validator] Event ${event.id} (kind ${event.kind}) failed validation:`,
-			errors
-		);
-	}
-
 	return {
 		valid: errors.length === 0,
 		errors
@@ -417,7 +414,10 @@ export function validateEventTags(event: NostrEvent): TagValidationResult {
 }
 
 /** Reject unsupported or resource-heavy events before parsing or persistence. */
-export function validateEventResources(event: NostrEvent): TagValidationResult {
+export function validateEventResources(input: unknown): TagValidationResult {
+	const shape = inspectEventShape(input);
+	if (!shape) return { valid: false, errors: ['Malformed or oversized event'] };
+	const event = shape.event;
 	const errors: string[] = [];
 	const contentLimit = CONTENT_LIMITS[event.kind];
 	const tagLimit = TAG_LIMITS[event.kind];
@@ -428,7 +428,8 @@ export function validateEventResources(event: NostrEvent): TagValidationResult {
 	}
 	if (event.content.length > contentLimit)
 		errors.push(`Content exceeds ${contentLimit} characters`);
-	if (event.tags.length > tagLimit) errors.push(`Tag count exceeds ${tagLimit}`);
+	if (event.tags.length > tagLimit)
+		return { valid: false, errors: [`Tag count exceeds ${tagLimit}`] };
 
 	const counts = new Map<string, number>();
 	for (const tag of event.tags) {

@@ -14,6 +14,14 @@ import { CASHU_PAYMENT_SIGNER_PROTOCOL, type CashuPaymentSigner } from '$lib/cas
 const paymentWrites = vi.hoisted(() => ({ assertEnabled: vi.fn() }));
 vi.mock('$lib/utils/env', () => ({ assertPaymentWritesEnabled: paymentWrites.assertEnabled }));
 
+// Test-only future policy: exercise low-level swap mechanics unreachable today.
+// The real disabled policy is covered by payment-operation-policy.test.ts.
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE: true,
+	assertProofClaimAuthorizationAvailable: vi.fn()
+}));
+
 // ── Mocks ─────────────────────────────────────────────────────────────────
 
 vi.mock('$lib/cashu/mint', () => ({
@@ -189,7 +197,7 @@ describe('createPledgeToken', () => {
 		const result = await createPledgeToken([mockProof(100)], PLEDGER_PK, MINT_URL);
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('Network error');
+		expect(result.error).toBe('Pledge token creation failed');
 	});
 
 	it('handles mint connection error', async () => {
@@ -198,7 +206,7 @@ describe('createPledgeToken', () => {
 		const result = await createPledgeToken([mockProof(100)], PLEDGER_PK, MINT_URL);
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('Mint offline');
+		expect(result.error).toBe('Pledge token creation failed');
 	});
 
 	it('uses default mint when mintUrl omitted', async () => {
@@ -207,7 +215,7 @@ describe('createPledgeToken', () => {
 
 		await createPledgeToken([mockProof(100)], PLEDGER_PK);
 
-		expect(mockedGetWallet).toHaveBeenCalledWith(undefined);
+		expect(mockedGetWallet).toHaveBeenCalledWith(undefined, undefined);
 	});
 });
 
@@ -365,7 +373,7 @@ describe('releasePledgeToSolver', () => {
 
 		await releasePledgeToSolver(pledge, mockPaymentSigner(), SOLVER_PK);
 
-		expect(mockedGetWallet).toHaveBeenCalledWith('https://custom-mint.com');
+		expect(mockedGetWallet).toHaveBeenCalledWith('https://custom-mint.com', undefined);
 	});
 
 	it('returns failure when swap fees exceed amount', async () => {
@@ -405,7 +413,7 @@ describe('releasePledgeToSolver', () => {
 		const result = await releasePledgeToSolver(pledge, mockPaymentSigner(), SOLVER_PK);
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('Unknown mint error');
+		expect(result.error).toBe('Pledge release failed');
 	});
 
 	it('handles mint connection error', async () => {
@@ -415,7 +423,7 @@ describe('releasePledgeToSolver', () => {
 		const result = await releasePledgeToSolver(pledge, mockPaymentSigner(), SOLVER_PK);
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('Mint offline');
+		expect(result.error).toBe('Pledge release failed');
 	});
 });
 
@@ -509,7 +517,7 @@ describe('reclaimPledge', () => {
 		const result = await reclaimPledge(pledge, mockPaymentSigner());
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('Mint timeout');
+		expect(result.error).toBe('Pledge reclaim failed');
 	});
 });
 

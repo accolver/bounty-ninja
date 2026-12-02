@@ -1,7 +1,8 @@
 /**
  * Integration test: Pledger-controlled escrow payment pipeline.
  *
- * Tests the end-to-end flow with mocked wallet/mint:
+ * Tests low-level swap mechanics with a test-only future policy and mocked wallet/mint.
+ * Production cannot start pledge/release swaps under the current ownership policy.
  * 1. Decode pasted token → validate structure
  * 2. createPledgeToken → P2PK lock to pledger's OWN pubkey (self-custody)
  * 3. Publish pledge event with encoded token
@@ -22,6 +23,14 @@ import { CASHU_PAYMENT_SIGNER_PROTOCOL, type CashuPaymentSigner } from '$lib/cas
 vi.mock('$lib/utils/env', () => ({
 	getVoteQuorumFraction: () => 0.66,
 	assertPaymentWritesEnabled: vi.fn()
+}));
+
+// Explicit test-only policy for unreachable future swap helpers. Default-policy
+// denial and persisted recovery are exercised by payment-operation-policy.test.ts.
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE: true,
+	assertProofClaimAuthorizationAvailable: vi.fn()
 }));
 
 import { BOUNTY_KIND, PLEDGE_KIND, PAYOUT_KIND } from '$lib/bounty/kinds';

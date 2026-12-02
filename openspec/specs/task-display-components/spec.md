@@ -1,5 +1,15 @@
 ## ADDED Requirements
 
+### Requirement: Distinguish Public Claims From Trusted Funding
+
+Pledge items MAY display declared amounts and historical records, but SHALL label
+unavailable claims as unverified. Bounty totals and voting/release/completion
+displays SHALL use the shared authorized financial projection. Under claim policy
+version 2, ordinary public token claims have zero trusted authority, even with
+valid issuance and matching payment tags. They SHALL NOT be presented as funded,
+settled, or completed. Existing recovery SHALL remain accessible; new pledge and
+release starts SHALL explain the unavailable ownership gate. See `token-validation`.
+
 ### Requirement: TaskCard Component
 
 The component at `src/lib/components/task/TaskCard.svelte` SHALL render a
@@ -109,7 +119,7 @@ The component MUST display:
 
 - Task title as a heading
 - `TaskStatusBadge` with derived status
-- `Markdown` component rendering the task description (sanitized)
+- `MarkdownViewer` component rendering the task description (marked + DOMPurify)
 - `TaskTags` with category tags
 - `TaskTimer` if a deadline exists
 - `SatAmount` showing total pledged sats and target reward
@@ -122,7 +132,7 @@ The component MUST display:
 
 - **WHEN** the task description contains markdown with `**bold**` and
   `[link](http://example.com)`
-- **THEN** the `Markdown` component MUST render formatted HTML
+- **THEN** the `MarkdownViewer` component MUST render sanitized formatted HTML
 - **AND** any `<script>` tags or event handlers in the markdown MUST be stripped
   (XSS prevention)
 
@@ -276,7 +286,7 @@ and payout information.
 
 #### Scenario: Shows payout recipient
 
-- **WHEN** a payout exists
+- **WHEN** an authorized, validated payout exists
 - **THEN** the solver's pubkey (or profile name) and payout amount MUST be
   displayed
 

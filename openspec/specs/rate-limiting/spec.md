@@ -20,8 +20,8 @@ operate entirely client-side and SHALL NOT depend on relay-side rate limiting.
 
 #### Scenario: User publishes different event kinds in sequence
 
-- **WHEN** a user publishes a Kind 73002 pledge event
-- **AND** immediately publishes a Kind 73001 solution event
+- **WHEN** a user publishes a Kind 7302 pledge event
+- **AND** immediately publishes a Kind 7301 solution event
 - **THEN** both events SHALL be accepted because they are different event kinds
   with independent cooldown timers
 
@@ -38,10 +38,10 @@ The rate limiter MUST support configurable cooldown periods per event kind.
 Default cooldown values SHALL be:
 
 - Kind 37300 (Task): 30 seconds
-- Kind 73001 (Solution): 60 seconds
-- Kind 73002 (Pledge): 10 seconds
+- Kind 7301 (Solution): 60 seconds
+- Kind 7302 (Pledge): 10 seconds
 - Kind 1018 (Vote): 5 seconds
-- Kind 73004 (Payout): 60 seconds
+- Kind 7304 (Payout): 60 seconds
 
 #### Scenario: Vote cooldown is shorter than task cooldown
 
@@ -51,7 +51,7 @@ Default cooldown values SHALL be:
 
 #### Scenario: Pledge cooldown allows rapid funding
 
-- **WHEN** a user pledges to a task (Kind 73002)
+- **WHEN** a user pledges to a task (Kind 7302)
 - **THEN** the cooldown SHALL be 10 seconds
 - **AND** the user SHALL be able to pledge to a different task after 10
   seconds

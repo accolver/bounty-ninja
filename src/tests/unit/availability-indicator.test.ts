@@ -1,5 +1,5 @@
 import { mount, unmount } from 'svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/nostr/relay-pool', () => ({
 	pool: {
@@ -13,9 +13,22 @@ vi.mock('$lib/nostr/relay-pool', () => ({
 
 import RelayIndicator from '$lib/components/shared/RelayIndicator.svelte';
 
+let component: ReturnType<typeof mount> | undefined;
+
+afterEach(async () => {
+	if (component) await unmount(component);
+	component = undefined;
+	// Bits UI schedules body-scroll-lock restoration after unmount (24ms by default).
+	// Let it execute while jsdom still exists, rather than cancelling its cleanup.
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(document.body.style.overflow).not.toBe('hidden');
+	expect(document.body.style.pointerEvents).not.toBe('none');
+	document.body.replaceChildren();
+});
+
 describe('availability indicator', () => {
 	it('shows distinct actionable availability rows', async () => {
-		const component = mount(RelayIndicator, { target: document.body });
+		component = mount(RelayIndicator, { target: document.body });
 		const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]');
 		trigger?.click();
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -33,7 +46,5 @@ describe('availability indicator', () => {
 		expect(dialog?.textContent).toContain('Publishing');
 		expect(dialog?.textContent).toContain('Retry');
 		expect(dialog?.textContent).toContain('Check');
-
-		await unmount(component);
 	});
 });

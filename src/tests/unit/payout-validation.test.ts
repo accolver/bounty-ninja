@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { NostrEvent } from 'nostr-tools';
 import type { Payout, Pledge, Solution } from '$lib/bounty/types';
 import type { CashuTokenVerification, PledgeVerification, ProofIdentity } from '$lib/cashu/types';
 import { validatePayout, type PayoutValidationContext } from '$lib/bounty/payout-validation';
+import { PROOF_CLAIM_POLICY_VERSION } from '$lib/cashu/proof-claim-policy';
+
+// Isolate future structural settlement invariants behind an explicit test-only
+// authorization capability. Current unmocked policy is covered by security-claims.
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE: true
+}));
 
 const OWNER = 'a'.repeat(64);
 const SOLVER = 'b'.repeat(64);
@@ -55,7 +63,7 @@ const payout = {
 } satisfies Payout;
 const token = {
 	status: 'valid',
-	policyVersion: 1,
+	policyVersion: PROOF_CLAIM_POLICY_VERSION,
 	checkedAt: NOW,
 	validUntil: NOW + 300,
 	normalizedMint: 'https://mint.example',
@@ -80,7 +88,7 @@ function context(overrides: Partial<PayoutValidationContext> = {}): PayoutValida
 				{
 					pledgeId: pledge.id,
 					status: 'valid',
-					policyVersion: 1,
+					policyVersion: PROOF_CLAIM_POLICY_VERSION,
 					checkedAt: NOW,
 					validUntil: NOW + 300,
 					normalizedMint: 'https://mint.example',
@@ -100,7 +108,7 @@ function context(overrides: Partial<PayoutValidationContext> = {}): PayoutValida
 	};
 }
 
-describe('validatePayout', () => {
+describe('validatePayout — isolated future authorized structural policy', () => {
 	it('accepts an exact source-owner, winner, mint, amount, and target match', () => {
 		expect(validatePayout(payout, context())).toMatchObject({
 			status: 'valid',
@@ -200,10 +208,11 @@ describe('validatePayout', () => {
 		expect(result.reasons).toContain('token_target_mismatch');
 	});
 
-	it('marks missing, pending, unavailable, or stale verification unavailable', () => {
-		expect(validatePayout(payout, context({ payoutTokenVerifications: new Map() })).status).toBe(
-			'unavailable'
-		);
+	it('rejects missing policy evidence and marks pending or expired verification unavailable', () => {
+		expect(validatePayout(payout, context({ payoutTokenVerifications: new Map() }))).toMatchObject({
+			status: 'invalid',
+			reasons: expect.arrayContaining(['stale_claim_policy', 'missing_token_verification'])
+		});
 		expect(
 			validatePayout(
 				payout,
@@ -219,6 +228,33 @@ describe('validatePayout', () => {
 			).status
 		).toBe('unavailable');
 	});
+
+	it.each(['source', 'output', 'both'] as const)(
+		'rejects fresh v1 %s records independently of future authorization availability',
+		(stale) => {
+			const value = context();
+			const source = value.pledgeVerifications.get(pledge.id)!;
+			const result = validatePayout(
+				payout,
+				context({
+					pledgeVerifications: new Map([
+						[
+							pledge.id,
+							{ ...source, policyVersion: stale === 'output' ? PROOF_CLAIM_POLICY_VERSION : 1 }
+						]
+					]),
+					payoutTokenVerifications: new Map([
+						[
+							payout.id,
+							{ ...token, policyVersion: stale === 'source' ? PROOF_CLAIM_POLICY_VERSION : 1 }
+						]
+					])
+				})
+			);
+			expect(result.status).toBe('invalid');
+			expect(result.reasons).toEqual(['stale_claim_policy']);
+		}
+	);
 
 	it('deduplicates release progress by source pledge id', () => {
 		const result = validatePayout(

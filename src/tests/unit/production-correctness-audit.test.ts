@@ -45,6 +45,6 @@ describe('production correctness audit regressions', () => {
 		const cache = modules['/src/lib/nostr/cache.ts'];
 		expect(cache).toContain('eventStore.removeByFilters([{}])');
 		expect(cache).toContain('await deleteDatabase(databaseName)');
-		expect(cache).toContain('emergencyEviction');
+		expect(cache).toContain('getPublicCacheBudget');
 	});
 });

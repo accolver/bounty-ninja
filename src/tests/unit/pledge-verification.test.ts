@@ -56,13 +56,16 @@ function input(overrides: Partial<PledgeValidationInput> = {}): PledgeValidation
 	};
 }
 
-describe('validatePledge', () => {
-	it('accepts exact sat, mint, amount, state, identity, and P2PK policy matches', () => {
+describe('validatePledge — current unmocked claim policy', () => {
+	it('keeps exact sat, mint, amount, state, identity, and P2PK matches ownership-unavailable', () => {
 		const result = validatePledge(input());
-		expect(result.status).toBe('valid');
+		expect(result.status).toBe('unavailable');
+		expect(result.policyVersion).toBe(2);
 		expect(result.normalizedMint).toBe('https://mint.example');
 		expect(result.decodedAmount).toBe(100);
-		expect(result.reasons).toEqual([]);
+		expect(result.reasons).toEqual(['ownership_unverified']);
+		expect(result.issuanceAuthentic).toBe(true);
+		expect(result.proofState).toBe('unspent');
 	});
 
 	it('rejects malformed tokens and non-sat units', () => {
@@ -105,9 +108,11 @@ describe('validatePledge', () => {
 		expect(pending.reasons).toContain('pending_proof');
 	});
 
-	it('retains authentic spent proofs as historical evidence and rejects state cardinality mismatches', () => {
+	it('retains spent evidence without ownership authority and rejects state cardinality mismatches', () => {
 		const spent = validatePledge(input({ proofStates: [{ ...state, state: 'SPENT' }] }));
-		expect(spent.status).toBe('valid');
+		expect(spent.status).toBe('unavailable');
+		expect(spent.policyVersion).toBe(2);
+		expect(spent.reasons).toEqual(['ownership_unverified']);
 		expect(spent.proofState).toBe('spent');
 		expect(validatePledge(input({ proofStates: [] })).reasons).toContain('proof_state_mismatch');
 	});

@@ -37,18 +37,12 @@ describe('validateEventResources', () => {
 		expect(result.errors).toContain('Content exceeds 50000 characters');
 	});
 
-	it('rejects excessive tags, arity, and regular tag values', () => {
+	it('rejects excessive tags before traversing arity or values', () => {
 		const tags = Array.from({ length: 33 }, (_, index) => ['t', String(index)]);
 		tags[0] = ['t', 'x'.repeat(2_049), 'a', 'b', 'c'];
 		const result = validateEventResources(event({ tags }));
 		expect(result.valid).toBe(false);
-		expect(result.errors).toEqual(
-			expect.arrayContaining([
-				'Tag count exceeds 32',
-				'Tag arity must be between 1 and 4',
-				"Tag 't' value exceeds 2048 characters"
-			])
-		);
+		expect(result.errors).toEqual(['Malformed or oversized event']);
 	});
 
 	it('permits a bounded Cashu token but rejects oversized tokens', () => {

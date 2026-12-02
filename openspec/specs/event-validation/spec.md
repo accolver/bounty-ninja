@@ -12,8 +12,9 @@ into the Applesauce `EventStore`.
 
 - **WHEN** a Nostr event is received from a relay WebSocket subscription
 - **THEN** `verifyEvent(event)` from `nostr-tools` SHALL be called
-- **AND** if the function returns `true`, the event SHALL be added to the
-  `EventStore` and persisted to IndexedDB
+- **AND** a valid signature SHALL be necessary but insufficient for admission:
+  structural, tag, and resource-budget checks SHALL also pass before insertion
+  into `EventStore` or persistence to IndexedDB
 
 #### Scenario: Event with invalid signature is rejected
 
@@ -64,31 +65,31 @@ missing any required tag SHALL be skipped and not displayed.
 
 ### Requirement: Required Tag Validation for Pledge Events
 
-Kind 73002 pledge events MUST contain: an `a` tag referencing a valid task
+Kind 7302 pledge events MUST contain: an `a` tag referencing a valid task
 address (format `37300:<pubkey>:<d-tag>`), an `amount` tag with a positive
 integer, a `cashu` tag with a non-empty value, and a `mint` tag with a valid
 URL.
 
 #### Scenario: Pledge event missing task reference
 
-- **WHEN** a Kind 73002 event has no `a` tag or an `a` tag that does not match
+- **WHEN** a Kind 7302 event has no `a` tag or an `a` tag that does not match
   the format `37300:<hex-pubkey>:<d-tag>`
 - **THEN** the event SHALL NOT be parsed into a `Pledge` object
 - **AND** it SHALL NOT appear in any pledge list
 
 #### Scenario: Pledge event with empty cashu tag
 
-- **WHEN** a Kind 73002 event has a `cashu` tag with an empty string value
+- **WHEN** a Kind 7302 event has a `cashu` tag with an empty string value
 - **THEN** the event SHALL NOT be parsed into a `Pledge` object
 
 ### Requirement: Required Tag Validation for Solution Events
 
-Kind 73001 solution events MUST contain: an `a` tag referencing a valid task
+Kind 7301 solution events MUST contain: an `a` tag referencing a valid task
 address and non-empty `content` field.
 
 #### Scenario: Solution event with empty content
 
-- **WHEN** a Kind 73001 event has an empty `content` field
+- **WHEN** a Kind 7301 event has an empty `content` field
 - **THEN** the event SHALL NOT be displayed in the solution list
 
 ### Requirement: Required Tag Validation for Vote Events
@@ -105,26 +106,40 @@ address, an `e` tag referencing a solution event ID, and a `vote` tag with value
 
 #### Scenario: Vote from non-pledger is ignored
 
-- **WHEN** a Kind 1018 vote event is received from a pubkey that has not
-  published a Kind 73002 pledge for the referenced task
+- **WHEN** a Kind 1018 vote event is received from a pubkey with no authorized,
+  validated Kind 7302 funding for the referenced task
 - **THEN** the vote SHALL have zero weight in the tally
 - **AND** it SHALL NOT be displayed in the vote count
 
 ### Requirement: Payout Event Authorization
 
-Kind 73004 payout events MUST only be accepted from the task creator's pubkey.
-A payout event MUST reference the task via an `a` tag and the winning solution
-via an `e` tag.
+Kind 7304 payouts SHALL reference the bounty via `a`, exactly one winning
+solution via an `e` tag marked `solution`, and exactly one source pledge via an
+`e` tag marked `source`. The author SHALL match the source pledger, not gain
+authority merely by being the bounty creator. Mint, amount, solver identity,
+payment key, output proofs, and authenticated source binding SHALL also match.
+Nostr signatures and well-formed tags alone SHALL NOT establish financial
+authority. See `payout-orchestration` and `token-validation`.
 
-#### Scenario: Payout event from non-creator is rejected
+#### Scenario: Payout author differs from source pledger
 
-- **WHEN** a Kind 73004 event is received whose `pubkey` does not match the
-  task creator's pubkey
-- **THEN** the event SHALL be ignored
+- **WHEN** a Kind 7304 event is received whose `pubkey` does not match the
+  source pledge author's pubkey
+- **THEN** the payout SHALL confer no settlement or reputation authority
 - **AND** it SHALL NOT affect the task's status
 
-#### Scenario: Valid payout event transitions task to completed
+#### Scenario: Public payout lacks claim authorization
 
-- **WHEN** a Kind 73004 event is received from the task creator's pubkey with
-  valid `a` and `e` tags
-- **THEN** the task status SHALL transition to `"completed"`
+- **WHEN** an ordinary public Kind 7304 event passes structural, issuance, and
+  lock-policy checks but has no supported claim authorization
+- **THEN** it SHALL remain unavailable/unverified under claim policy version 2
+- **AND** it SHALL NOT advance release, completion, or payment-derived reputation
+
+### Requirement: Parsing Is Not Proof Ownership
+
+Ordinary public Kind 7302 and 7304 claims SHALL have zero trusted financial
+authority while `PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`. Payment tags
+declare public keys; they do not authenticate the claimant's control of them.
+Missing or malformed payment keys SHALL fail closed for financial use. Cached
+events SHALL be re-evaluated under the current claim policy, with no legacy
+grandfathering. Fee-free Kind 7301 solutions SHALL NOT require a Cashu fee token.

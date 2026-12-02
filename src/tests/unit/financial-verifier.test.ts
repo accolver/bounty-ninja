@@ -1,14 +1,17 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Proof, ProofState, Wallet } from '@cashu/cashu-ts';
+import type { Wallet } from '@cashu/cashu-ts';
 import type { Bounty, Payout, Pledge } from '$lib/bounty/types';
 import {
 	buildGlobalProofOwnership,
+	CASHU_TOKEN_VERIFICATION_POLICY_VERSION,
 	verifyPayoutsForBounty,
 	verifyPledgesForBounty,
 	type FinancialVerifierDependencies
 } from '$lib/cashu/financial-verifier';
-import type { P2PKProofCondition } from '$lib/cashu/pledge-verification';
-import type { ProofIdentity, TokenInfo } from '$lib/cashu/types';
+import { PROOF_CLAIM_AUTHORIZATION_AVAILABLE } from '$lib/cashu/proof-claim-policy';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+import type { ProofIdentity } from '$lib/cashu/types';
 
 vi.mock('$lib/cashu/mint', () => ({ getWallet: vi.fn() }));
 
@@ -77,197 +80,166 @@ function payout(id = '4'.repeat(64)): Payout {
 	};
 }
 
-function token(secret = 'secret'): TokenInfo {
-	return {
-		mint: MINT,
-		amount: 10,
-		unit: 'sat',
-		proofs: [{ id: 'keyset', amount: 10, secret, C: 'point' }]
-	};
-}
+const unavailable = {
+	status: 'unavailable',
+	policyVersion: 2,
+	checkedAt: NOW,
+	validUntil: null,
+	normalizedMint: null,
+	decodedAmount: null,
+	proofIdentities: [],
+	issuanceAuthentic: false,
+	proofState: 'unavailable',
+	reasons: ['ownership_unverified']
+};
 
-function condition(target: string, withDeadline: boolean): P2PKProofCondition {
-	return {
-		target: `02${target}`,
-		primaryKeys: [`02${target}`],
-		refundKeys: withDeadline ? [`02${target}`] : [],
-		locktime: withDeadline ? bounty.deadline : null,
-		nSigs: 1,
-		nSigsRefund: 1,
-		sigFlag: 'SIG_INPUTS'
-	};
-}
-
-describe('runtime financial verification', () => {
-	let states: ProofState[];
-	let nut11Supported: boolean;
-	let decoded: TokenInfo | null;
-	let inspected: P2PKProofCondition | null;
-	let identity: ProofIdentity;
+describe('public claim verification under unsupported ownership policy', () => {
 	let dependencies: FinancialVerifierDependencies;
-
 	beforeEach(() => {
-		states = [{ state: 'UNSPENT' }] as ProofState[];
-		nut11Supported = true;
-		decoded = token();
-		inspected = condition('c'.repeat(64), false);
-		identity = `${MINT}#proof` as ProofIdentity;
+		// All token checks would succeed, but none can authenticate claim ownership.
 		dependencies = {
-			decode: vi.fn(async () => decoded),
+			decode: vi.fn(async () => ({
+				mint: MINT,
+				amount: 10,
+				unit: 'sat',
+				proofs: [{ id: 'keyset', amount: 10, secret: 'secret', C: 'point' }]
+			})),
 			wallet: vi.fn(
 				async () =>
 					({
-						checkProofsStates: vi.fn(async () => states),
-						getMintInfo: vi.fn(() => ({
-							isSupported: vi.fn(() => ({ supported: nut11Supported }))
-						}))
+						checkProofsStates: vi.fn(async () => [{ state: 'UNSPENT' }]),
+						getMintInfo: () => ({ isSupported: () => ({ supported: true }) })
 					}) as unknown as Wallet
 			),
-			identities: vi.fn(async () => [identity]),
-			condition: vi.fn(async () => inspected),
-			issuance: vi.fn(async (): Promise<'valid'> => 'valid'),
+			identities: vi.fn(async () => [`${MINT}#proof` as ProofIdentity]),
+			condition: vi.fn(async () => ({
+				target: `02${'c'.repeat(64)}`,
+				primaryKeys: [`02${'c'.repeat(64)}`],
+				refundKeys: [],
+				locktime: null,
+				nSigs: 1,
+				nSigsRefund: 1,
+				sigFlag: 'SIG_INPUTS'
+			})),
+			issuance: vi.fn(async () => 'valid' as const),
 			now: () => NOW
 		};
 	});
 
-	it('does not contact the mint when caller consent is absent', async () => {
-		const record = (await verifyPledgesForBounty(bounty, [pledge()], dependencies, false)).get(
-			'3'.repeat(64)
-		);
-		expect(dependencies.wallet).not.toHaveBeenCalled();
-		expect(record?.validUntil).toBeNull();
-		expect(record?.reasons).toContain('mint_unavailable');
+	function expectNoTokenWork() {
+		for (const name of ['decode', 'wallet', 'identities', 'condition', 'issuance'] as const) {
+			expect(dependencies[name]).not.toHaveBeenCalled();
+		}
+	}
+
+	it('uses policy version 2 with no current claim authorization producer', () => {
+		expect(CASHU_TOKEN_VERIFICATION_POLICY_VERSION).toBe(2);
+		expect(PROOF_CLAIM_AUTHORIZATION_AVAILABLE).toBe(false);
 	});
 
-	it('produces a fresh valid pledge verification from mint and NUT-11 checks', async () => {
-		const record = (await verifyPledgesForBounty(bounty, [pledge()], dependencies)).get(
-			'3'.repeat(64)
-		);
-		expect(record).toMatchObject({
-			status: 'valid',
-			checkedAt: NOW,
-			validUntil: NOW + 300,
-			decodedAmount: 10,
-			reasons: []
-		});
-	});
+	it.each([undefined, false, true])(
+		'assigns zero authority to otherwise-valid claims with consent %s',
+		async (consent) => {
+			const source = pledge();
+			const output = payout();
+			expect(
+				(await verifyPledgesForBounty(bounty, [source], dependencies, consent)).get(source.id)
+			).toEqual({ pledgeId: source.id, ...unavailable });
+			expect(
+				(await verifyPayoutsForBounty(bounty, [output], dependencies, consent)).get(output.id)
+			).toEqual({ ...unavailable, p2pkTarget: null });
+			expectNoTokenWork();
+		}
+	);
 
-	it('fails closed for duplicate proofs, unsupported NUT-11, and unreachable mints', async () => {
-		const first = pledge('6'.repeat(64));
-		const second = pledge('7'.repeat(64));
-		let records = await verifyPledgesForBounty(bounty, [first, second], dependencies);
-		expect(records.get(first.id)).toMatchObject({ status: 'invalid' });
-		expect(records.get(first.id)?.reasons).toContain('duplicate_proof');
-
-		nut11Supported = false;
-		records = await verifyPledgesForBounty(bounty, [pledge()], dependencies);
-		expect(records.get('3'.repeat(64))?.reasons).toContain('nut11_unsupported');
-		expect(records.get('3'.repeat(64))?.status).toBe('invalid');
-
-		dependencies.wallet = vi.fn(async () => {
-			throw new Error('mint offline');
-		});
-		records = await verifyPledgesForBounty(bounty, [pledge()], dependencies);
-		expect(records.get('3'.repeat(64))).toMatchObject({
-			status: 'invalid',
-			validUntil: null
-		});
-		expect(records.get('3'.repeat(64))?.reasons).toContain('issuance_evidence_missing');
-	});
-
-	it('does not fall back to the pledge identity pubkey', async () => {
-		inspected = condition(AUTHOR, false);
-		const record = (await verifyPledgesForBounty(bounty, [pledge()], dependencies)).get(
-			'3'.repeat(64)
-		);
-		expect(record?.status).toBe('invalid');
-		expect(record?.reasons).toContain('p2pk_target_mismatch');
-	});
-
-	it('rejects missing or unverifiable issuance evidence for pledges and payouts', async () => {
-		dependencies.issuance = vi.fn(async () => 'missing' as const);
-		expect(
-			(await verifyPledgesForBounty(bounty, [pledge()], dependencies)).get('3'.repeat(64))?.reasons
-		).toContain('issuance_evidence_missing');
-
-		dependencies.issuance = vi.fn(async () => 'invalid' as const);
-		inspected = condition('d'.repeat(64), false);
-		expect(
-			(await verifyPayoutsForBounty(bounty, [payout()], dependencies)).get('4'.repeat(64))?.reasons
-		).toContain('issuance_evidence_invalid');
-	});
-
-	it('produces a valid solver-locked payout token verification', async () => {
-		inspected = condition('d'.repeat(64), false);
-		const item = payout();
-		const record = (await verifyPayoutsForBounty(bounty, [item], dependencies)).get(item.id);
-		expect(record).toMatchObject({
-			status: 'valid',
-			validUntil: NOW + 300,
-			decodedAmount: 10,
-			p2pkTarget: `02${'d'.repeat(64)}`,
-			reasons: []
-		});
-	});
-
-	it('keeps an issuance-authentic payout valid after the solver spends it', async () => {
-		inspected = condition('d'.repeat(64), false);
-		states = [{ state: 'SPENT' }] as ProofState[];
-		const record = (await verifyPayoutsForBounty(bounty, [payout()], dependencies)).get(
-			'4'.repeat(64)
-		);
-		expect(record).toMatchObject({ status: 'valid', proofState: 'spent' });
-	});
-
-	it('rejects spent, redirected, duplicate, and unsupported payout proofs', async () => {
-		inspected = condition(AUTHOR, false);
-		states = [{ state: 'SPENT' }] as ProofState[];
-		nut11Supported = false;
-		const first = payout('8'.repeat(64));
-		const second = payout('9'.repeat(64));
-		const records = await verifyPayoutsForBounty(bounty, [first, second], dependencies);
-		const record = records.get(first.id);
-		expect(record?.status).toBe('invalid');
-		expect(record?.reasons).toEqual(
-			expect.arrayContaining(['duplicate_proof', 'nut11_unsupported', 'p2pk_target_mismatch'])
-		);
-	});
-
-	it('marks undecodable and temporarily unverifiable payout tokens fail closed', async () => {
-		decoded = null;
-		let record = (await verifyPayoutsForBounty(bounty, [payout()], dependencies)).get(
-			'4'.repeat(64)
-		);
-		expect(record).toMatchObject({ status: 'invalid', reasons: ['decode_failed'] });
-
-		decoded = token();
-		inspected = condition('d'.repeat(64), false);
-		states = [{ state: 'PENDING' }] as ProofState[];
-		record = (await verifyPayoutsForBounty(bounty, [payout()], dependencies)).get('4'.repeat(64));
-		expect(record).toMatchObject({ status: 'unavailable' });
-		expect(record?.reasons).toContain('pending_proof');
-	});
-
-	it('builds deterministic ownership across pledge and payout outputs', async () => {
+	it('does not inspect attacker token/mint getters, even with explicit consent', async () => {
 		const source = pledge();
-		const firstPayout = payout('8'.repeat(64));
-		const crossBountyReplay = {
-			...payout('9'.repeat(64)),
-			bountyAddress: `${ADDRESS}-other`
-		};
-		const decode = vi.fn(async (value: string) => token(value));
-		const identities = vi.fn(async (_mint: string, proofs: readonly Pick<Proof, 'secret'>[]) => [
-			`${MINT}#${proofs[0]?.secret}` as ProofIdentity
-		]);
-		firstPayout.cashuToken = 'shared-output';
-		crossBountyReplay.cashuToken = 'shared-output';
-		source.cashuToken = 'source-output';
+		const output = payout();
+		for (const claim of [source, output]) {
+			for (const field of ['cashuToken', 'mintUrl', 'paymentPubkey']) {
+				Object.defineProperty(claim, field, {
+					get() {
+						throw new Error('must not inspect');
+					}
+				});
+			}
+		}
+		expect(
+			(await verifyPledgesForBounty(bounty, [source], dependencies, true)).get(source.id)
+		).toMatchObject(unavailable);
+		expect(
+			(await verifyPayoutsForBounty(bounty, [output], dependencies, true)).get(output.id)
+		).toMatchObject(unavailable);
+		expect(await buildGlobalProofOwnership([source], [output], dependencies)).toEqual(new Map());
+		expectNoTokenWork();
+	});
 
-		const owners = await buildGlobalProofOwnership([source], [crossBountyReplay, firstPayout], {
-			decode,
-			identities
-		});
-		expect(owners.get(`${MINT}#shared-output` as ProofIdentity)).toBeNull();
-		expect(owners.get(`${MINT}#source-output` as ProofIdentity)).toBe(source.id);
+	it('copied, backdated, cross-identity and cross-bounty claims never acquire or poison ownership', async () => {
+		const source = pledge();
+		const copy = {
+			...pledge('6'.repeat(64)),
+			cashuToken: source.cashuToken,
+			pubkey: SOLVER,
+			bountyAddress: `${ADDRESS}-other`,
+			createdAt: NOW - 10_000
+		};
+		const output = { ...payout(), cashuToken: source.cashuToken };
+		for (const claims of [[source], [source, copy], [copy, source]]) {
+			const owners = await buildGlobalProofOwnership(claims, [output], dependencies);
+			expect(owners.size).toBe(0);
+			expect(owners.has(`${MINT}#proof` as ProofIdentity)).toBe(false);
+			const records = await verifyPledgesForBounty(bounty, claims, dependencies, true);
+			expect(records.get(source.id)).toEqual({ pledgeId: source.id, ...unavailable });
+			for (const record of records.values()) {
+				expect(record.reasons).not.toContain('duplicate_proof');
+			}
+		}
+		expectNoTokenWork();
+	});
+
+	it('caps result allocation and work without inspecting claims beyond the budget', async () => {
+		const cap = SECURITY_LIMITS.maxFinancialClaims;
+		const sources = Array.from({ length: cap }, (_, i) => pledge(`pledge-${i}`));
+		const outputs = Array.from({ length: cap }, (_, i) => payout(`payout-${i}`));
+		for (const claims of [sources, outputs]) {
+			Object.defineProperty(claims, cap, {
+				get() {
+					throw new Error('over-budget access');
+				}
+			});
+			claims.length = cap * 100;
+		}
+		const pledgeRecords = await verifyPledgesForBounty(bounty, sources, dependencies, true);
+		const payoutRecords = await verifyPayoutsForBounty(bounty, outputs, dependencies, true);
+		for (const records of [pledgeRecords, payoutRecords]) {
+			expect(records.size).toBe(cap);
+			for (const record of records.values()) {
+				expect(record).toMatchObject({
+					status: 'unavailable',
+					validUntil: null,
+					issuanceAuthentic: false,
+					reasons: ['ownership_unverified', 'resource_limit']
+				});
+			}
+		}
+		expect(await buildGlobalProofOwnership(sources, outputs, dependencies)).toEqual(new Map());
+		expectNoTokenWork();
+	});
+
+	it('accepts the exact claim budget without claiming resource exhaustion', async () => {
+		const claims = Array.from({ length: SECURITY_LIMITS.maxFinancialClaims }, (_, i) =>
+			pledge(`${i}`)
+		);
+		const records = await verifyPledgesForBounty(bounty, claims, dependencies);
+		expect(records.size).toBe(SECURITY_LIMITS.maxFinancialClaims);
+		expect(records.get('0')?.reasons).toEqual(['ownership_unverified']);
+		expectNoTokenWork();
+	});
+
+	it('returns empty maps for empty inputs', async () => {
+		expect(await verifyPledgesForBounty(bounty, [], dependencies)).toEqual(new Map());
+		expect(await verifyPayoutsForBounty(bounty, [], dependencies)).toEqual(new Map());
+		expect(await buildGlobalProofOwnership([], [], dependencies)).toEqual(new Map());
+		expectNoTokenWork();
 	});
 });

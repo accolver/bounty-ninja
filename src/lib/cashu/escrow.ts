@@ -1,15 +1,13 @@
 /**
  * Escrow operations for the Bounty.ninja bounty lifecycle.
  *
- * Pledger-controlled escrow model:
- * 1. Pledger creates P2PK-locked tokens to their payment key (self-custody)
- * 2. After vote consensus (66%), each pledger releases their portion
- *    by swapping self-locked proofs for solver-locked proofs
- * 3. Each pledger publishes a Kind 7304 payout event with solver-locked tokens
- * 4. Pledger can reclaim at any time (they hold the primary P2PK key)
- *
- * The bounty creator NEVER controls pledge funds.
- * All operations interact with the Cashu mint via @cashu/cashu-ts Wallet.
+ * These low-level SDK swap helpers are not the supported manual Minibits UI
+ * handoff. New pledge/release swaps are independently blocked by the unavailable
+ * proof-claim authorization policy, even when payment writes are enabled.
+ * Pledgers control their payment keys; the bounty creator never controls funds.
+ * Reclaim remains subject to payment-write, mint-access, and payment-signer
+ * checks. Existing outputs and exact signed events recover through the journal
+ * without starting another pledge/release swap.
  */
 
 import { config } from '$lib/config';
@@ -22,6 +20,16 @@ import { assertNut11Support, createP2PKLock } from './p2pk';
 import { getWallet } from './mint';
 import { requestP2PKSignatures, type CashuPaymentSigner } from './payment-signer';
 import { assertPaymentWritesEnabled } from '$lib/utils/env';
+import type { MintAccess } from './mint-access';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+import { assertProofClaimAuthorizationAvailable } from './proof-claim-policy';
+
+function boundedProofs(proofs: Proof[]): boolean {
+	return (
+		proofs.length <= SECURITY_LIMITS.maxTokenProofs &&
+		proofs.every((proof) => Number.isSafeInteger(proof.amount) && proof.amount > 0)
+	);
+}
 
 /**
  * Create a P2PK-locked pledge token for a bounty.
@@ -29,29 +37,35 @@ import { assertPaymentWritesEnabled } from '$lib/utils/env';
  * The pledger locks tokens to their payment pubkey (self-custody). Only the
  * pledger can spend these tokens at the mint. The bounty creator has no
  * control over the funds.
+ * Unavailable under the current proof-claim policy; enabling writes alone is insufficient.
  *
  * @param proofs - The pledger's spendable proofs to lock.
- * @param paymentPubkey - Lowercase x-only key exposed by the Cashu payment signer.
+ * @param paymentPubkey - Compressed Cashu payment public key.
  * @param mintUrl - Optional mint URL override. Uses default mint if omitted.
  * @returns MintResult with the P2PK-locked proofs on success.
  */
 export async function createPledgeToken(
 	proofs: Proof[],
 	paymentPubkey: string,
-	mintUrl?: string
+	mintUrl?: string,
+	access?: MintAccess
 ): Promise<MintResult> {
 	assertPaymentWritesEnabled();
+	assertProofClaimAuthorizationAvailable();
 	if (proofs.length === 0) {
 		return { success: false, proofs: [], error: 'No proofs provided' };
 	}
+	if (proofs.length > SECURITY_LIMITS.maxTokenProofs) {
+		return { success: false, proofs: [], error: 'Too many token proofs' };
+	}
 
 	const amount = getProofsAmount(proofs);
-	if (amount <= 0) {
+	if (!Number.isSafeInteger(amount) || amount <= 0 || !boundedProofs(proofs)) {
 		return { success: false, proofs: [], error: 'Proofs have zero total amount' };
 	}
 
 	try {
-		const wallet = await getWallet(mintUrl);
+		const wallet = await getWallet(mintUrl, access);
 		assertNut11Support(wallet);
 		const p2pkOptions = createP2PKLock(paymentPubkey);
 		const fees = wallet.getFeesForProofs(proofs);
@@ -73,10 +87,8 @@ export async function createPledgeToken(
 		});
 
 		return { success: true, proofs: send };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		console.error(`[cashu/escrow] createPledgeToken failed: ${message}`);
-		return { success: false, proofs: [], error: message };
+	} catch {
+		return { success: false, proofs: [], error: 'Pledge token creation failed' };
 	}
 }
 
@@ -134,29 +146,36 @@ export async function collectPledgeTokens(pledgeEvents: NostrEvent[]): Promise<D
  * Called by a pledger after vote consensus is reached. Their configured
  * payment signer authorizes the P2PK proofs without exposing secret material,
  * then the proofs are swapped and re-locked to the solver's payment pubkey.
+ * This starts a new spend and is blocked by the current proof-claim policy.
+ * Recovery of already-created outputs must not call this helper again.
  *
  * @param pledge - The decoded pledge to release.
  * @param paymentSigner - Wallet-scoped capability for authorizing P2PK proofs.
- * @param solverPaymentPubkey - Lowercase x-only payment key declared by the winning solution.
+ * @param solverPaymentPubkey - Compressed payment key declared by the winning solution.
  * @returns MintResult with solver-locked proofs on success.
  */
 export async function releasePledgeToSolver(
 	pledge: DecodedPledge,
 	paymentSigner: CashuPaymentSigner,
-	solverPaymentPubkey: string
+	solverPaymentPubkey: string,
+	access?: MintAccess
 ): Promise<MintResult> {
 	assertPaymentWritesEnabled();
+	assertProofClaimAuthorizationAvailable();
 	if (pledge.proofs.length === 0) {
 		return { success: false, proofs: [], error: 'No proofs to release' };
 	}
+	if (pledge.proofs.length > SECURITY_LIMITS.maxTokenProofs) {
+		return { success: false, proofs: [], error: 'Too many token proofs' };
+	}
 
 	const totalAmount = getProofsAmount(pledge.proofs);
-	if (totalAmount <= 0) {
+	if (!Number.isSafeInteger(totalAmount) || totalAmount <= 0 || !boundedProofs(pledge.proofs)) {
 		return { success: false, proofs: [], error: 'Pledge proofs have zero total amount' };
 	}
 
 	try {
-		const wallet = await getWallet(pledge.mint);
+		const wallet = await getWallet(pledge.mint, access);
 		assertNut11Support(wallet);
 
 		const signedProofs = await requestP2PKSignatures(paymentSigner, {
@@ -193,11 +212,10 @@ export async function releasePledgeToSolver(
 			message.toLowerCase().includes('already spent') ||
 			message.toLowerCase().includes('token already spent')
 		) {
-			throw new DoubleSpendError(`Pledge tokens already spent: ${message}`);
+			throw new DoubleSpendError('Pledge tokens already spent');
 		}
 
-		console.error(`[cashu/escrow] releasePledgeToSolver failed: ${message}`);
-		return { success: false, proofs: [], error: message };
+		return { success: false, proofs: [], error: 'Pledge release failed' };
 	}
 }
 
@@ -207,8 +225,9 @@ export async function releasePledgeToSolver(
  * Since the pledger controls the primary P2PK payment signer, reclaim is a
  * simple authorized swap for unlocked proofs. No refund path is needed.
  *
- * This can be called at any time — the locktime is a social signal only,
- * not a spending restriction for the primary key holder.
+ * Supported permanent P2PK tokens have no locktime or refund path. Reclaim
+ * requires the controlling payment signer and enabled writes, but does not
+ * establish public claim ownership or require new pledge/release authorization.
  *
  * @param pledge - The decoded pledge to reclaim.
  * @param paymentSigner - Wallet-scoped capability for authorizing P2PK proofs.
@@ -216,7 +235,8 @@ export async function releasePledgeToSolver(
  */
 export async function reclaimPledge(
 	pledge: DecodedPledge,
-	paymentSigner: CashuPaymentSigner
+	paymentSigner: CashuPaymentSigner,
+	access?: MintAccess
 ): Promise<SwapResult> {
 	assertPaymentWritesEnabled();
 	if (pledge.proofs.length === 0) {
@@ -228,9 +248,18 @@ export async function reclaimPledge(
 			error: 'No proofs to reclaim'
 		};
 	}
+	if (pledge.proofs.length > SECURITY_LIMITS.maxTokenProofs) {
+		return {
+			success: false,
+			sendProofs: [],
+			keepProofs: [],
+			fees: 0,
+			error: 'Too many token proofs'
+		};
+	}
 
 	const totalAmount = getProofsAmount(pledge.proofs);
-	if (totalAmount <= 0) {
+	if (!Number.isSafeInteger(totalAmount) || totalAmount <= 0 || !boundedProofs(pledge.proofs)) {
 		return {
 			success: false,
 			sendProofs: [],
@@ -241,7 +270,7 @@ export async function reclaimPledge(
 	}
 
 	try {
-		const wallet = await getWallet(pledge.mint);
+		const wallet = await getWallet(pledge.mint, access);
 		const fees = wallet.getFeesForProofs(pledge.proofs);
 		const receiveAmount = totalAmount - fees;
 
@@ -279,16 +308,15 @@ export async function reclaimPledge(
 			message.toLowerCase().includes('already spent') ||
 			message.toLowerCase().includes('token already spent')
 		) {
-			throw new DoubleSpendError(`Pledge tokens already spent — cannot reclaim: ${message}`);
+			throw new DoubleSpendError('Pledge tokens already spent — cannot reclaim');
 		}
 
-		console.error(`[cashu/escrow] reclaimPledge failed: ${message}`);
 		return {
 			success: false,
 			sendProofs: [],
 			keepProofs: [],
 			fees: 0,
-			error: message
+			error: 'Pledge reclaim failed'
 		};
 	}
 }

@@ -2,14 +2,46 @@
 
 ### Requirement: Fail-Closed Financial Verification
 
-Kind 73002 tokens SHALL be decoded and checked for unit, positive proof amounts,
-sum, normalized mint, globally complete proof identity/replay ownership, mint proof state, cryptographic DLEQ issuance evidence, NUT-11 support,
-declared payment key, and permanent P2PK policy. Only `valid` verification
-contributes funding or voting value. `pending`, `unavailable`, and `invalid`
-results SHALL contribute zero trusted value.
+Kind 7302 pledge and Kind 7304 payout tokens SHALL be checked for unit, positive
+proof amounts, sum, normalized mint, exact keyset/proof identities, observed
+replay, mint proof state, cryptographic DLEQ issuance evidence, NUT-11 support,
+declared payment key, and permanent P2PK policy. Token validity alone SHALL NOT
+confer financial authority: authenticated proof-claim authorization is a separate
+prerequisite. `pending`, `unavailable`, and `invalid` results SHALL contribute
+zero trusted value.
 
 NUT-07 state SHALL NOT establish issuance authenticity. Missing or unverifiable
 DLEQ evidence against the proof's exact mint keyset SHALL be invalid.
+
+### Requirement: Unavailable Proof-Claim Authorization
+
+`src/lib/cashu/proof-claim-policy.ts` SHALL enforce
+`PROOF_CLAIM_POLICY_VERSION = 2` and
+`PROOF_CLAIM_AUTHORIZATION_AVAILABLE = false`. The supported manual Minibits
+export has no authenticated claimant/bounty/proof binding. Ordinary public
+claims SHALL remain unavailable/unverified with zero trusted funding, voting,
+consensus, settlement, completion, or payment-derived reputation authority.
+New pledge/release starts SHALL be blocked independently of the payment-write
+flag. Existing journal recovery SHALL be preserved without granting authority.
+
+The pinned wallet evidence and future, non-deployable review requirements are
+in [Public Proof-Claim Authorization](../../../docs/PROOF-CLAIM-AUTHORIZATION.md).
+A public payment tag, Nostr signature, token possession, memo, timestamp,
+first-seen ordering, or `SIG_INPUTS` spend witness SHALL NOT establish ownership.
+
+#### Scenario: Genuine public token copied by another claimant
+
+- **WHEN** a claimant publishes an issued, correctly locked, unspent token
+- **THEN** issuance and lock checks SHALL NOT authenticate that claimant
+- **AND** the claim SHALL have zero trusted financial authority even if no
+  duplicate has yet been observed
+
+#### Scenario: Legacy verified result
+
+- **WHEN** a legacy event or cached verification result is loaded
+- **THEN** it SHALL be evaluated under the current claim policy
+- **AND** old validity or completion SHALL NOT be grandfathered into authority
+- **AND** recovery material SHALL be retained
 
 #### Scenario: Mint unavailable
 
@@ -27,12 +59,16 @@ DLEQ evidence against the proof's exact mint keyset SHALL be invalid.
 
 Proof-state results SHALL be freshness-bounded and revalidated for financial
 actions because a previously unspent proof can later be spent. Spend state is
-separate from immutable issuance authenticity. A spent source contributes no
-active funding or voting authority unless it has an exact valid source-bound
-payout. Circular settlement evaluation SHALL monotonically prune unsettled
-spent sources. A settled spent source remains historical release evidence, and
-a spent payout remains valid completion evidence after solver claim. Replay
-ownership is mint-scoped and global across pledge and payout outputs in all
-loaded bounties; every claimant of a replayed proof is excluded, payout/source
-identity overlap is invalid, and incomplete unbounded global relay coverage
-fails closed.
+separate from issuance authenticity and claim authorization. A spent source
+alone SHALL NOT prove release or reclaim. Historical source/payout spend may
+only support settlement after authenticated source/winner/output binding and
+all other validation; those prerequisites are unavailable for ordinary public
+claims under the current policy.
+
+Replay checks SHALL be mint-scoped across pledge and payout outputs in all
+loaded bounties; observed reuse and payout/source identity overlap SHALL fail
+closed. Duplicate rejection SHALL NOT select a rightful claimant. Financial
+relay readiness SHALL require real wire EOSE for the current subscription
+generation from every selected relay, without truncation or admission loss.
+This covers only selected relays and filters, not network-wide truth or proof
+ownership. No amount of scoped coverage SHALL override unavailable authorization.

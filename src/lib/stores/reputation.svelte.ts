@@ -11,11 +11,8 @@ export class ReputationStore {
 	getReputation(pubkey: string): ReputationScore {
 		const cached = this.#cache.get(pubkey);
 		if (cached) return cached;
-		const neutral = deriveReputation(pubkey, []);
-		const updated = new Map(this.#cache);
-		updated.set(pubkey, neutral);
-		this.#cache = updated;
-		return neutral;
+		// Called from component derivations: reads must not mutate rune state.
+		return deriveReputation(pubkey, []);
 	}
 
 	setProjections(pubkey: string, projections: readonly ReputationProjection[]): void {

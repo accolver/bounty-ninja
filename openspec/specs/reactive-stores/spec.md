@@ -1,5 +1,16 @@
 ## ADDED Requirements
 
+### Requirement: Financial Authority Comes From The Shared Projection
+
+Raw parsed pledges and payouts are display data. Funding totals, voting power,
+consensus, release progress, completion, and payment-derived reputation SHALL
+use the shared financial projection and current claim policy, not a sum of
+declared amounts or event presence. Under proof-claim policy version 2, ordinary
+public claims are unavailable/unverified and contribute zero trusted authority.
+Historical records and recovery SHALL remain visible. Coverage readiness SHALL
+mean only real wire EOSE from every selected relay for the active filter and
+generation, never global truth or ownership. See `token-validation`.
+
 ### Requirement: TaskListStore — Class-Based Svelte 5 Rune Store
 
 The module at `src/lib/stores/tasks.svelte.ts` SHALL export a singleton
@@ -89,8 +100,8 @@ class TaskDetailStore {
 - **WHEN** `load("37300:pubkey:task-1", 37300, "pubkey", "task-1")` is
   called
 - **THEN** the store MUST initiate subscriptions for the task event, its
-  pledges (Kind 73002), solutions (Kind 73001), votes (Kind 1018), and payouts
-  (Kind 73004) filtered by the task address
+  pledges (Kind 7302), solutions (Kind 7301), votes (Kind 1018), and payouts
+  (Kind 7304) filtered by the task address
 
 #### Scenario: Store composes TaskDetail from related events
 

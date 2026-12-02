@@ -1,21 +1,20 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, type EventTemplate, type NostrEvent } from 'nostr-tools';
-
-const idb = vi.hoisted(() => ({
-	addEvents: vi.fn().mockResolvedValue(undefined),
-	deleteEvent: vi.fn().mockResolvedValue(undefined),
-	getEventsForFilters: vi.fn().mockResolvedValue([]),
-	openDB: vi.fn().mockResolvedValue({ close: vi.fn() })
-}));
-
-vi.mock('nostr-idb', () => idb);
-
-import { eventStore } from '$lib/nostr/event-store';
+import { getEventTags, getEventUID } from 'nostr-idb';
+import { eventStore, getIngestionCapacity } from '$lib/nostr/event-store';
 import { ingestEvent } from '$lib/nostr/event-ingestion';
-import { initCache, loadCachedEvents } from '$lib/nostr/cache';
+import {
+	clearAllCaches,
+	clearEventCache,
+	getDatabase,
+	initCache,
+	loadCachedEvents
+} from '$lib/nostr/cache';
+
+vi.mock('$lib/nostr/profile-cache', () => ({ clearProfileCache: vi.fn() }));
 
 const secretKey = generateSecretKey();
-
 function signedBounty(overrides: Partial<EventTemplate> = {}): NostrEvent {
 	return finalizeEvent(
 		{
@@ -34,63 +33,68 @@ function signedBounty(overrides: Partial<EventTemplate> = {}): NostrEvent {
 	);
 }
 
-describe('verified event ingestion', () => {
-	beforeAll(async () => {
-		await initCache();
-	});
+describe('verified event ingestion and real IndexedDB restore', () => {
+	beforeAll(() => initCache());
+	beforeEach(() => clearEventCache());
+	afterAll(() => clearAllCaches());
 
-	beforeEach(() => {
-		idb.addEvents.mockClear();
-		idb.deleteEvent.mockClear();
-		idb.getEventsForFilters.mockReset().mockResolvedValue([]);
-	});
-
-	it('inserts and persists a valid event', async () => {
+	it('inserts and persists a valid real-signed event', async () => {
 		const event = signedBounty();
 		expect(ingestEvent(event, 'relay')).toBe(true);
-		await Promise.resolve();
-
-		expect(eventStore.getByFilters([{ ids: [event.id] }])).toContainEqual(event);
-		expect(idb.addEvents).toHaveBeenCalledWith(expect.anything(), [event]);
+		await vi.waitFor(async () =>
+			expect(await getDatabase()!.get('events', getEventUID(event))).toBeDefined()
+		);
+		expect(eventStore.getByFilters([{ ids: [event.id] }]).map((e) => e.id)).toEqual([event.id]);
 	});
 
-	it('keeps invalid signatures out of EventStore and IndexedDB', async () => {
+	it('keeps invalid signatures and oversized events out of memory and IndexedDB', async () => {
+		const event = signedBounty();
+		expect(ingestEvent({ ...event, sig: '0'.repeat(128) }, 'relay')).toBe(false);
+		expect(ingestEvent(signedBounty({ content: 'x'.repeat(50_001) }), 'relay')).toBe(false);
+		expect(eventStore.getByFilters([{}])).toHaveLength(0);
+		expect(await getDatabase()!.count('events')).toBe(0);
+	});
+
+	it('skips malformed JSON rows and invalid signatures, deleting actual UIDs, and restores later valid rows', async () => {
+		const db = getDatabase()!;
 		const valid = signedBounty();
-		const event = JSON.parse(JSON.stringify(valid)) as NostrEvent;
-		event.sig = `${valid.sig.slice(0, -1)}${valid.sig.endsWith('0') ? '1' : '0'}`;
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-		expect(ingestEvent(event, 'relay')).toBe(false);
-		await Promise.resolve();
-
-		expect(eventStore.getByFilters([{ ids: [event.id] }])).toHaveLength(0);
-		expect(idb.addEvents).not.toHaveBeenCalled();
-		warn.mockRestore();
+		const corrupt = { ...signedBounty(), content: 'tampered after signing' };
+		await db.put('events', { event: JSON.parse('null'), tags: [] }, '00-null');
+		await db.put(
+			'events',
+			{ event: JSON.parse('{"kind":37300,"content":null,"tags":[]}'), tags: [] },
+			'01-malformed'
+		);
+		await db.put('events', { event: corrupt, tags: getEventTags(corrupt) }, getEventUID(corrupt));
+		await db.put('events', { event: valid, tags: getEventTags(valid) }, getEventUID(valid));
+		await loadCachedEvents([{ kinds: [37300] }]);
+		expect(eventStore.hasEvent(valid.id)).toBe(true);
+		expect(eventStore.hasEvent(corrupt.id)).toBe(false);
+		expect(await db.get('events', '00-null')).toBeUndefined();
+		expect(await db.get('events', '01-malformed')).toBeUndefined();
+		expect(await db.get('events', getEventUID(corrupt))).toBeUndefined();
+		expect(await db.get('events', getEventUID(valid))).toBeDefined();
 	});
 
-	it('rejects oversized signed events before EventStore and persistence', async () => {
-		const event = signedBounty({ content: 'x'.repeat(50_001) });
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-		expect(ingestEvent(event, 'relay')).toBe(false);
-		await Promise.resolve();
-
-		expect(eventStore.getByFilters([{ ids: [event.id] }])).toHaveLength(0);
-		expect(idb.addEvents).not.toHaveBeenCalled();
-		warn.mockRestore();
+	it('does not delete valid cached evidence when residency refuses admission', async () => {
+		const event = signedBounty();
+		await getDatabase()!.put('events', { event, tags: getEventTags(event) }, getEventUID(event));
+		const refuse = vi.spyOn(eventStore, 'add').mockReturnValueOnce(null);
+		await loadCachedEvents([{ kinds: [37300] }]);
+		expect(await getDatabase()!.get('events', getEventUID(event))).toBeDefined();
+		refuse.mockRestore();
 	});
 
-	it('deletes invalid cached events instead of restoring them', async () => {
-		const valid = signedBounty();
-		const event = JSON.parse(JSON.stringify(valid)) as NostrEvent;
-		event.content = 'tampered after signing';
-		idb.getEventsForFilters.mockResolvedValueOnce([event]);
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-		await loadCachedEvents([{ ids: [event.id] }]);
-
-		expect(eventStore.getByFilters([{ ids: [event.id] }])).toHaveLength(0);
-		expect(idb.deleteEvent).toHaveBeenCalledWith(expect.anything(), event.id);
-		warn.mockRestore();
+	it('public reset releases accounting and resets the capacity generation', async () => {
+		ingestEvent(signedBounty(), 'relay');
+		const generation = getIngestionCapacity().generation;
+		await clearEventCache();
+		expect(getIngestionCapacity()).toMatchObject({
+			residentEvents: 0,
+			residentBytes: 0,
+			exhausted: false,
+			generation: generation + 1
+		});
+		expect(await getDatabase()!.count('events')).toBe(0);
 	});
 });

@@ -6,8 +6,8 @@ The system SHALL provide a `TaskForm.svelte` component at
 `src/lib/components/task/TaskForm.svelte` for creating new tasks. The
 form SHALL use Svelte 5 runes (`$state`, `$derived`) for all reactive state. The
 form SHALL collect: title, markdown description, reward target (sats), category
-tags, optional deadline, optional mint URL preference, and optional anti-spam
-submission fee.
+tags, optional deadline, and optional mint URL preference. Bounty creation SHALL
+NOT collect or publish an anti-spam submission fee; solutions are fee-free.
 
 #### Scenario: Form field validation — title
 
@@ -22,13 +22,11 @@ submission fee.
   number of sats"
 - **AND** SHALL prevent submission
 
-#### Scenario: Form field validation — submission fee range
+#### Scenario: Fee-free bounty creation
 
-- **WHEN** the user sets a submission fee outside the range
-  `PUBLIC_MIN_SUBMISSION_FEE` (10) to `PUBLIC_MAX_SUBMISSION_FEE` (100) sats
-- **THEN** the form SHALL display a validation error: "Submission fee must be
-  between 10 and 100 sats"
-- **AND** SHALL prevent submission
+- **WHEN** the user creates a bounty
+- **THEN** no submission fee or public bearer fee token SHALL be requested
+- **AND** the event SHALL contain no `fee` tag
 
 #### Scenario: Form field validation — deadline in the past
 
@@ -41,8 +39,8 @@ submission fee.
 
 - **WHEN** all form fields are valid and the user clicks "Create Task"
 - **THEN** the form SHALL construct a Kind 37300 event using the task
-  blueprint from `src/lib/task/blueprints.ts`
-- **AND** SHALL sign the event via NIP-07
+  blueprint from `src/lib/bounty/blueprints.ts`
+- **AND** SHALL sign the event via the active matching NIP-07 or NIP-46 signer
 - **AND** SHALL publish to all connected relays
 - **AND** SHALL perform an optimistic local update to the `EventStore`
 - **AND** SHALL display a success toast: "Task created!"
@@ -52,13 +50,13 @@ submission fee.
 ### Requirement: Kind 37300 Event Tag Structure
 
 The TaskForm MUST construct a Kind 37300 Parameterized Replaceable Event
-(NIP-33) with the following tag structure as defined in PRD Section 6.2:
+(NIP-33) with the following tag structure:
 
 **Required tags:**
 
 - `["d", "<unique-task-id>"]` — NIP-33 identifier, generated as a UUID or slug
 - `["title", "<task title>"]` — human-readable title
-- `["reward", "<amount>", "sat"]` — target reward amount in sats
+- `["reward", "<amount>"]` — target reward amount in sats
 - `["client", "bounty.ninja"]` — application identifier
 
 **Optional tags (included when user provides values):**
@@ -67,7 +65,6 @@ The TaskForm MUST construct a Kind 37300 Parameterized Replaceable Event
   `["t", "design"]`)
 - `["expiration", "<unix-timestamp>"]` — NIP-40 deadline timestamp
 - `["mint", "<cashu-mint-url>"]` — preferred Cashu mint URL
-- `["fee", "<sats>"]` — anti-spam submission fee amount
 
 **Content field:** Markdown description of the task requirements.
 
@@ -79,8 +76,7 @@ The TaskForm MUST construct a Kind 37300 Parameterized Replaceable Event
 
 #### Scenario: Optional tags included conditionally
 
-- **WHEN** the user provides category tags, a deadline, a mint URL, or a
-  submission fee
+- **WHEN** the user provides category tags, a deadline, or a mint URL
 - **THEN** the corresponding optional tags SHALL be included in the event
 - **AND** when the user omits optional fields, those tags SHALL NOT be present
   in the event
@@ -96,7 +92,8 @@ The TaskForm MUST construct a Kind 37300 Parameterized Replaceable Event
 
 The system SHALL provide a create task page at
 `src/routes/task/new/+page.svelte` that renders the `TaskForm` component.
-This page SHALL require NIP-07 authentication.
+This page SHALL require an active matching NIP-07 or NIP-46 signer; a remembered
+public identity alone is not authentication.
 
 #### Scenario: Authenticated user visits /task/new
 

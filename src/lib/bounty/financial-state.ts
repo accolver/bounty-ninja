@@ -1,4 +1,8 @@
 import type { ProofIdentity } from '$lib/cashu/types';
+import {
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+	PROOF_CLAIM_POLICY_VERSION
+} from '$lib/cashu/proof-claim-policy';
 import { compareEventOrder } from './event-order';
 import { deriveConsensus } from './voting';
 import { validatePayout } from './payout-validation';
@@ -15,7 +19,7 @@ import type {
 	Retraction
 } from './types';
 
-export const FINANCIAL_PROJECTION_POLICY_VERSION = 1;
+export const FINANCIAL_PROJECTION_POLICY_VERSION = PROOF_CLAIM_POLICY_VERSION;
 
 function deriveProjectedStatus(
 	input: FinancialProjectionInput,
@@ -43,6 +47,8 @@ function isCurrentVerification(
 	now: number
 ): boolean {
 	return (
+		PROOF_CLAIM_AUTHORIZATION_AVAILABLE &&
+		verification.policyVersion === PROOF_CLAIM_POLICY_VERSION &&
 		verification.status === 'valid' &&
 		verification.validUntil !== null &&
 		verification.validUntil > now
@@ -63,6 +69,12 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 		.sort(compareEventOrder);
 	for (const pledge of sameBountyPledges) {
 		const verification = input.pledgeVerifications.get(pledge.id);
+		// Policy v1 treated public-token possession as ownership. Never restore that
+		// authority from a cached/injected record, even if its old status says valid.
+		if (!PROOF_CLAIM_AUTHORIZATION_AVAILABLE) {
+			unavailablePledges.push(pledge);
+			continue;
+		}
 		if (!verification || verification.status === 'pending') {
 			pendingPledges.push(pledge);
 			continue;

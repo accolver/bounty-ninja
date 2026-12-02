@@ -16,6 +16,7 @@
 	import XIcon from '@lucide/svelte/icons/x';
 	import { connectivity } from '$lib/stores/connectivity.svelte';
 	import { normalizeMinibitsPaymentPubkey } from '$lib/cashu/manual-token-verifier';
+	import { safeEventUrl } from '$lib/utils/safe-event-url';
 
 	// ── Constants ────────────────────────────────────────────────
 	const DESCRIPTION_MAX = 100_000;
@@ -62,15 +63,8 @@
 		(bountyStatus === 'open' || bountyStatus === 'in_review') && accountState.isAuthenticated
 	);
 
-	const isUrlValid = $derived.by(() => {
-		if (!deliverableUrl.trim()) return true; // optional field
-		try {
-			const url = new URL(deliverableUrl.trim());
-			return url.protocol === 'https:' || url.protocol === 'http:';
-		} catch {
-			return false;
-		}
-	});
+	const safeDeliverableUrl = $derived(safeEventUrl(deliverableUrl, 'external-link'));
+	const isUrlValid = $derived(!deliverableUrl.trim() || safeDeliverableUrl !== null);
 
 	const descriptionLengthValid = $derived(description.length <= DESCRIPTION_MAX);
 
@@ -112,7 +106,7 @@
 				creatorPubkey,
 				paymentPubkey,
 				description: description.trim(),
-				deliverableUrl: deliverableUrl.trim() || undefined
+				deliverableUrl: safeDeliverableUrl ?? undefined
 			});
 
 			const { broadcast } = await publishEvent(template);
@@ -245,7 +239,7 @@
 				/>
 				{#if deliverableUrl.trim().length > 0 && !isUrlValid}
 					<p id="solution-url-error" class="text-xs text-destructive" role="alert">
-						Please enter a valid URL (https:// or http://).
+						Enter an absolute HTTPS URL without a username or password.
 					</p>
 				{:else}
 					<p id="solution-url-help" class="text-xs text-muted-foreground">

@@ -1,20 +1,23 @@
-import {
-	openDB,
-	getEventsForFilters,
-	addEvents,
-	deleteEvent,
-	deleteAllEvents,
-	type NostrIDBDatabase
-} from 'nostr-idb';
-import type { NostrEvent, Filter } from 'nostr-tools';
+import { openDB, deleteAllEvents, type NostrIDBDatabase } from 'nostr-idb';
+import { matchFilters, type NostrEvent, type Filter } from 'nostr-tools';
 import type { Subscription } from 'rxjs';
 import { eventStore } from './event-store';
 import { ingestEvent, validateIncomingEvent } from './event-ingestion';
 import { clearCacheMeta } from './cache-meta';
+import {
+	getPublicCacheBudget,
+	readPublicCacheBatch,
+	resetPublicCacheBudget
+} from './ingestion-cache-budget';
+import { reportIngestionRejection } from './ingestion-budget';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+import { getSavedEvictionConfig } from './cache-settings';
 
 let db: NostrIDBDatabase | null = null;
 let initPromise: Promise<void> | null = null;
 let insertSubscription: Subscription | null = null;
+let upkeepTimer: ReturnType<typeof setTimeout> | null = null;
+let cacheGeneration = 0;
 
 const CACHE_VERSION = 1;
 const CACHE_READ_TIMEOUT_MS = 2_000;
@@ -48,30 +51,24 @@ function withinCacheReadTimeout<T>(operation: Promise<T>): Promise<T | null> {
 	});
 }
 
-function isQuotaError(error: unknown): boolean {
-	return (
-		(error instanceof DOMException && error.name === 'QuotaExceededError') ||
-		(error instanceof Error && /quota|storage full/i.test(error.message))
-	);
-}
-
 async function persistEvent(event: NostrEvent): Promise<void> {
 	if (!db) return;
-	try {
-		await addEvents(db, [event]);
-	} catch (error) {
-		if (!isQuotaError(error) || !db) {
-			console.warn('[cache] Failed to persist event', error);
-			return;
-		}
-		try {
-			const { emergencyEviction } = await import('./cache-eviction');
-			await emergencyEviction(null);
-			if (db) await addEvents(db, [event]);
-		} catch (retryError) {
-			console.warn('[cache] Persistence retry failed after emergency eviction', retryError);
-		}
-	}
+	await getPublicCacheBudget(db).persist(event);
+}
+
+function scheduleUpkeep(database: NostrIDBDatabase, generation: number): void {
+	if (db !== database || cacheGeneration !== generation) return;
+	const budget = getPublicCacheBudget(database);
+	upkeepTimer = setTimeout(
+		() => {
+			upkeepTimer = null;
+			if (db !== database || cacheGeneration !== generation) return;
+			void budget
+				.maintain(null, getSavedEvictionConfig())
+				.then(() => scheduleUpkeep(database, generation));
+		},
+		budget.complete ? 30_000 : 50
+	);
 }
 
 function deleteDatabase(databaseName: string): Promise<void> {
@@ -103,7 +100,15 @@ async function initializeCache(): Promise<void> {
 	}
 	localStorage.setItem(CACHE_VERSION_KEY, String(CACHE_VERSION));
 
-	db = await openDB();
+	const generation = cacheGeneration;
+	const database = await openDB();
+	if (generation !== cacheGeneration) {
+		database.close();
+		return;
+	}
+	db = database;
+	await getPublicCacheBudget(db).maintain(null, getSavedEvictionConfig());
+	scheduleUpkeep(db, cacheGeneration);
 
 	// Subscribe to new events added to the store and persist them
 	insertSubscription ??= eventStore.insert$.subscribe((event: NostrEvent) => {
@@ -128,18 +133,55 @@ export function initCache(): Promise<void> {
 export async function loadCachedEvents(filters: Filter[]): Promise<void> {
 	if (!db && (await withinCacheReadTimeout(initCache())) === null) return;
 	if (!db) return;
-	const events = await withinCacheReadTimeout(getEventsForFilters(db, filters));
-	if (!events) return;
-	for (const event of events) {
-		if (ingestEvent(event, 'cache')) {
-			continue;
-		}
-		// Remove corrupted, unsupported, or oversized events from cache.
-		try {
-			await deleteEvent(db, event.id);
-		} catch {
-			console.warn(`[cache] Failed to delete invalid event ${event.id} from IndexedDB`);
-		}
+	const database = db;
+	const generation = cacheGeneration;
+	const deadline = Date.now() + CACHE_READ_TIMEOUT_MS;
+	let after: string | undefined;
+	let scanned = 0;
+	let admitted = 0;
+	let bytes = 0;
+	try {
+		do {
+			const batch = await withinCacheReadTimeout(readPublicCacheBatch(database, after));
+			if (!batch || database !== db || generation !== cacheGeneration || Date.now() > deadline)
+				return;
+			for (const entry of batch.entries) {
+				if (generation !== cacheGeneration || database !== db || Date.now() > deadline) return;
+				scanned++;
+				const result = validateIncomingEvent(entry.event);
+				if (!result.valid) {
+					// Use the actual UID, not event.id (replaceable records use address keys).
+					try {
+						const tx = database.transaction('events', 'readwrite');
+						void tx.done.catch(() => {});
+						const current = await tx.store.get(entry.key);
+						// A different tab may have replaced the corrupt record since the read.
+						if (current && !validateIncomingEvent(current.event).valid) {
+							await tx.store.delete(entry.key);
+						}
+						await tx.done;
+					} catch {
+						reportIngestionRejection();
+					}
+					continue;
+				}
+				if (!matchFilters(filters, result.event)) continue;
+				if (
+					admitted >= SECURITY_LIMITS.maxQueryEvents ||
+					bytes + result.bytes > SECURITY_LIMITS.maxQueryBytes
+				)
+					return;
+				admitted++;
+				bytes += result.bytes;
+				// Valid evidence refused by residency must remain in public cache.
+				ingestEvent(result.event, 'cache');
+			}
+			if (batch.complete) return;
+			after = batch.nextKey;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		} while (scanned < SECURITY_LIMITS.maxResidentEvents && Date.now() < deadline);
+	} catch {
+		reportIngestionRejection();
 	}
 }
 
@@ -153,8 +195,15 @@ export function getDatabase(): NostrIDBDatabase | null {
 /** Clear public relay events without touching other application databases. */
 export async function clearEventCache(): Promise<void> {
 	if (!db) throw new Error('Cache database not initialized');
+	cacheGeneration++;
+	if (upkeepTimer) clearTimeout(upkeepTimer);
+	await resetPublicCacheBudget(db);
 	await deleteAllEvents(db);
+	await db.clear('used');
 	eventStore.removeByFilters([{}]);
+	eventStore.ingestionBudget.reset();
+	await getPublicCacheBudget(db).maintain(null, getSavedEvictionConfig());
+	scheduleUpkeep(db, cacheGeneration);
 	const { clearProfileCache } = await import('./profile-cache');
 	clearProfileCache();
 	clearCacheMeta();
@@ -165,8 +214,12 @@ export async function clearEventCache(): Promise<void> {
  * Used on cache version mismatch.
  */
 export async function clearAllCaches(): Promise<void> {
+	cacheGeneration++;
+	if (upkeepTimer) clearTimeout(upkeepTimer);
+	upkeepTimer = null;
 	// Clear IndexedDB by deleting the database
 	if (db) {
+		await resetPublicCacheBudget(db);
 		db.close();
 		db = null;
 	}
@@ -177,6 +230,7 @@ export async function clearAllCaches(): Promise<void> {
 	// Clear cache metadata
 	clearCacheMeta();
 	eventStore.removeByFilters([{}]);
+	eventStore.ingestionBudget.reset();
 	const { clearProfileCache } = await import('./profile-cache');
 	clearProfileCache();
 

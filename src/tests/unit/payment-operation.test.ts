@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('$lib/utils/env', () => ({ assertPaymentWritesEnabled: vi.fn() }));
+// Test-only future policy for orchestration/spend mechanics. The independent
+// default-policy guard and recovery matrix live in payment-operation-policy.test.ts.
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE: true,
+	assertProofClaimAuthorizationAvailable: vi.fn()
+}));
 import { IDBFactory } from 'fake-indexeddb';
 import { PaymentOperationJournal, type PaymentOperationIntent } from '$lib/cashu/payment-journal';
 import {

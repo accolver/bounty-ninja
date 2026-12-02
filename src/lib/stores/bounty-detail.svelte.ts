@@ -20,7 +20,8 @@ import { detectSpentUnretractedPledges } from '$lib/cashu/pledge-monitor.svelte'
 import { parsePayout, parsePledge } from '$lib/bounty/helpers';
 import {
 	createGlobalProofOwnershipLoader,
-	createRelatedEventsLoader
+	createRelatedEventsLoader,
+	type FinancialCoverage
 } from '$lib/nostr/loaders/related-events-loader';
 import {
 	buildGlobalProofOwnership,
@@ -31,6 +32,9 @@ import { projectFinancialState } from '$lib/bounty/financial-state';
 import { projectionRegistry } from '$lib/stores/projections.svelte';
 import { loadCachedEvents } from '$lib/nostr/cache';
 import { isConfiguredMint, normalizePublicHttpsUrl } from '$lib/utils/network-policy';
+import { incompleteProjection } from '$lib/nostr/financial-coverage';
+import { createMintAccess, revokeMintAccess, type MintAccess } from '$lib/cashu/mint-access';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 /**
  * Reactive store for a single bounty's full detail.
@@ -49,14 +53,21 @@ export class BountyDetailStore {
 	#combinedSub: Subscription | null = null;
 	#relaySubs: Array<{ unsubscribe(): void }> = [];
 	#spentCheckTimer: ReturnType<typeof setTimeout> | null = null;
+	#spentCheckController: AbortController | null = null;
 	#loadingTimer: ReturnType<typeof setTimeout> | null = null;
 	#freshnessTimer: ReturnType<typeof setTimeout> | null = null;
-	#relatedEventsComplete = false;
-	#globalProofSetComplete = false;
+	#relatedEventsComplete = $state(false);
+	#globalProofSetComplete = $state(false);
+	#relatedCoverage = $state<FinancialCoverage | null>(null);
+	#globalCoverage = $state<FinancialCoverage | null>(null);
+	#rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+	#rebuilding = false;
+	#rebuildPending = false;
+	#active = false;
 	#rebuildVersion = 0;
 	#loadGeneration = 0;
 	#stale = $state(false);
-	#allowUnknownMint = false;
+	#consentedMint: string | null = null;
 	#unknownMintNeedsConsent = $state(false);
 	#events: {
 		bounty?: NostrEvent;
@@ -90,6 +101,10 @@ export class BountyDetailStore {
 		return this.#relatedEventsComplete;
 	}
 
+	get coverage() {
+		return { related: this.#relatedCoverage, global: this.#globalCoverage };
+	}
+
 	get stale(): boolean {
 		return this.#stale;
 	}
@@ -99,10 +114,13 @@ export class BountyDetailStore {
 	}
 
 	grantMintConsent(): void {
-		if (!this.#bounty?.mintUrl || !normalizePublicHttpsUrl(this.#bounty.mintUrl)) return;
-		this.#allowUnknownMint = true;
+		// A stale displayed bounty must not grant consent to its replacement.
+		if (!this.#active || this.#events.bounty?.id !== this.#bounty?.event.id) return;
+		const mint = this.#bounty?.mintUrl && normalizePublicHttpsUrl(this.#bounty.mintUrl);
+		if (!mint) return;
+		this.#consentedMint = mint;
 		this.#unknownMintNeedsConsent = false;
-		void this.#rebuild();
+		this.#scheduleRebuild();
 	}
 
 	/** Whether the initial load is still in progress */
@@ -142,11 +160,12 @@ export class BountyDetailStore {
 		relayHints: readonly string[] = []
 	) {
 		this.destroy();
+		this.#active = true;
 		this.#loading = true;
 		this.#error = null;
 		this.#relatedEventsComplete = false;
 		this.#globalProofSetComplete = false;
-		this.#allowUnknownMint = false;
+		this.#consentedMint = null;
 		this.#unknownMintNeedsConsent = false;
 		if (typeof document !== 'undefined')
 			document.addEventListener('visibilitychange', this.#onVisibility);
@@ -196,6 +215,9 @@ export class BountyDetailStore {
 				NostrEvent[],
 				NostrEvent[]
 			]) => {
+				const previousMint = this.#events.bounty?.tags.find((tag) => tag[0] === 'mint')?.[1];
+				const nextMint = bountyEvent?.tags.find((tag) => tag[0] === 'mint')?.[1];
+				if (previousMint !== nextMint) this.#consentedMint = null;
 				this.#events = {
 					bounty: bountyEvent,
 					pledges: pledgeEvents,
@@ -206,10 +228,11 @@ export class BountyDetailStore {
 					globalPledges: globalPledgeEvents,
 					globalPayouts: globalPayoutEvents
 				};
-				void this.#rebuild();
+				this.#scheduleRebuild();
 				// Don't set loading=false here — wait for bountyEvent or timeout
 			},
 			error: (err: unknown) => {
+				this.#cancelSpentCheck();
 				this.#error = err instanceof Error ? err.message : 'Failed to load bounty details';
 				this.#loading = false;
 			}
@@ -243,25 +266,58 @@ export class BountyDetailStore {
 		}
 		if (generation !== this.#loadGeneration) return;
 		this.#relaySubs.push(
-			createRelatedEventsLoader(bountyAddress, relayUrls, () => {
-				this.#relatedEventsComplete = true;
-				this.#stale = !this.#globalProofSetComplete;
-				void this.#rebuild();
+			createRelatedEventsLoader(bountyAddress, relayUrls, (coverage) => {
+				if (generation !== this.#loadGeneration) return;
+				this.#relatedCoverage = coverage;
+				this.#relatedEventsComplete = coverage.ready;
+				this.#scheduleRebuild();
 			})
 		);
 		this.#relaySubs.push(createBountyLoader(kind, pubkey, dTag, relayUrls));
 		this.#relaySubs.push(
-			createGlobalProofOwnershipLoader(relayUrls, () => {
-				this.#globalProofSetComplete = true;
-				this.#stale = !this.#relatedEventsComplete;
-				void this.#rebuild();
+			createGlobalProofOwnershipLoader(relayUrls, (coverage) => {
+				if (generation !== this.#loadGeneration) return;
+				this.#globalCoverage = coverage;
+				this.#globalProofSetComplete = coverage.ready;
+				this.#scheduleRebuild();
 			})
 		);
 		this.#relaySubs.push(createProfileLoader([pubkey]));
 	}
 
-	async #rebuild() {
-		const version = ++this.#rebuildVersion;
+	#scheduleRebuild() {
+		if (!this.#active) return;
+		this.#rebuildVersion++;
+		this.#cancelSpentCheck();
+		this.#spentPledgeIds = new Set();
+		// Withdraw authority before any async work. Cached content remains visible.
+		if (this.#projection) projectionRegistry.remove(`detail:${this.#projection.bountyAddress}`);
+		if (this.#projection) this.#projection = incompleteProjection(this.#projection);
+		this.#stale = true;
+		this.#rebuildPending = true;
+		if (this.#rebuildTimer) clearTimeout(this.#rebuildTimer);
+		this.#rebuildTimer = setTimeout(() => {
+			this.#rebuildTimer = null;
+			void this.#drainRebuild();
+		}, 100);
+	}
+
+	async #drainRebuild() {
+		if (this.#rebuilding || !this.#active || !this.#rebuildPending) return;
+		this.#rebuilding = true;
+		this.#rebuildPending = false;
+		const version = this.#rebuildVersion;
+		try {
+			await this.#rebuild(version);
+		} catch {
+			if (version === this.#rebuildVersion) this.#error = 'Financial verification unavailable';
+		} finally {
+			this.#rebuilding = false;
+			if (this.#active && this.#rebuildPending && !this.#rebuildTimer) void this.#drainRebuild();
+		}
+	}
+
+	async #rebuild(version: number) {
 		const events = this.#events;
 		if (!events.bounty) return;
 		const detail = parseBountyDetail(
@@ -287,16 +343,17 @@ export class BountyDetailStore {
 		const globalProofOwners = await buildGlobalProofOwnership(globalPledges, globalPayouts);
 		if (version !== this.#rebuildVersion) return;
 		const configuredMint = isConfiguredMint(detail.mintUrl, getDefaultMint());
-		const publicMint = detail.mintUrl ? normalizePublicHttpsUrl(detail.mintUrl) !== null : false;
-		const allowMintContact = configuredMint || (publicMint && this.#allowUnknownMint);
-		this.#unknownMintNeedsConsent = publicMint && !configuredMint && !this.#allowUnknownMint;
+		const publicMint = detail.mintUrl ? normalizePublicHttpsUrl(detail.mintUrl) : null;
+		const consented = publicMint !== null && publicMint === this.#consentedMint;
+		const allowMintContact = configuredMint || consented;
+		this.#unknownMintNeedsConsent = publicMint !== null && !configuredMint && !consented;
 		const [pledgeVerifications, payoutTokenVerifications] = await Promise.all([
 			verifyPledgesForBounty(detail, detail.pledges, undefined, allowMintContact),
 			verifyPayoutsForBounty(detail, detail.payouts, undefined, allowMintContact)
 		]);
 		if (version !== this.#rebuildVersion) return;
 		const now = Math.floor(Date.now() / 1000);
-		const projection = projectFinancialState({
+		const projected = projectFinancialState({
 			bounty: detail,
 			pledges: detail.pledges,
 			pledgeVerifications,
@@ -310,7 +367,11 @@ export class BountyDetailStore {
 			globalProofSetComplete: this.#globalProofSetComplete,
 			now
 		});
+		const projection = projected.financialDataComplete
+			? projected
+			: incompleteProjection(projected);
 		this.#projection = projection;
+		this.#stale = !projection.financialDataComplete;
 		projectionRegistry.replace(`detail:${projection.bountyAddress}`, [projection]);
 		this.#retractions = [...projection.authorizedRetractions];
 		this.#retractedPledgeIds = new Set(
@@ -346,35 +407,74 @@ export class BountyDetailStore {
 		const nextVerification = nowMs + 5 * 60 * 1000;
 		const nextDeadline = deadline && deadline * 1000 > nowMs ? deadline * 1000 : nextVerification;
 		this.#freshnessTimer = setTimeout(
-			() => void this.#rebuild(),
+			() => this.#scheduleRebuild(),
 			Math.max(100, Math.min(nextVerification, nextDeadline) - nowMs + 25)
 		);
 	}
 
 	#onVisibility = () => {
-		if (document.visibilityState === 'visible') void this.#rebuild();
+		if (document.visibilityState === 'visible') this.#scheduleRebuild();
 	};
+
+	#cancelSpentCheck(): void {
+		if (this.#spentCheckTimer) clearTimeout(this.#spentCheckTimer);
+		this.#spentCheckTimer = null;
+		this.#spentCheckController?.abort();
+		this.#spentCheckController = null;
+	}
 
 	/**
 	 * Schedule a spent-pledge check against the Cashu mint.
 	 * Debounced to avoid hammering the mint on every EventStore update.
-	 * When spent tokens are detected for the current user, auto-publishes
-	 * retraction (and reputation) events to keep state in sync.
+	 * Results are advisory and only apply to the exact projection revision checked.
 	 */
 	#scheduleSpentCheck(pledgeEvents: NostrEvent[], retractions: Retraction[], allowedMint: string) {
-		if (this.#spentCheckTimer) clearTimeout(this.#spentCheckTimer);
+		this.#cancelSpentCheck();
+		const controller = new AbortController();
+		this.#spentCheckController = controller;
+		const generation = this.#loadGeneration;
+		const version = this.#rebuildVersion;
 
 		this.#spentCheckTimer = setTimeout(async () => {
-			const pledges = pledgeEvents
-				.map(parsePledge)
-				.filter(
-					(p): p is NonNullable<typeof p> =>
-						p !== null &&
-						normalizePublicHttpsUrl(p.mintUrl) === normalizePublicHttpsUrl(allowedMint)
-				);
-
-			const spentIds = await detectSpentUnretractedPledges(pledges, retractions);
-			this.#spentPledgeIds = new Set(spentIds);
+			this.#spentCheckTimer = null;
+			let access: MintAccess | undefined;
+			try {
+				if (controller.signal.aborted || !this.#active || version !== this.#rebuildVersion) return;
+				if (pledgeEvents.length > SECURITY_LIMITS.maxFinancialClaims) return;
+				const publicMint = normalizePublicHttpsUrl(allowedMint);
+				access = createMintAccess({
+					expectedMint: allowedMint,
+					allowMintContact:
+						isConfiguredMint(allowedMint, getDefaultMint()) ||
+						(publicMint !== null && publicMint === this.#consentedMint)
+				});
+				const pledges = pledgeEvents
+					.map(parsePledge)
+					.filter(
+						(p): p is NonNullable<typeof p> =>
+							p !== null && normalizePublicHttpsUrl(p.mintUrl) === publicMint
+					);
+				const spentIds = await detectSpentUnretractedPledges(pledges, retractions, {
+					signal: controller.signal,
+					access
+				});
+				if (
+					controller.signal.aborted ||
+					!this.#active ||
+					generation !== this.#loadGeneration ||
+					version !== this.#rebuildVersion
+				)
+					return;
+				this.#spentPledgeIds = new Set(spentIds);
+			} catch {
+				// Advisory mint failures must not escape an asynchronous timer callback.
+			} finally {
+				// Cancellation stops this scan, not a wallet load another caller joined.
+				// Its acquisition capability expires after 60s; revoking it while that
+				// shared load is still pending would also reject unrelated joiners.
+				if (access && !controller.signal.aborted) revokeMintAccess(access);
+				if (this.#spentCheckController === controller) this.#spentCheckController = null;
+			}
 
 			// Never infer reclaim from spend state; release consumes the same proofs.
 		}, 3000); // 3s debounce after data settles
@@ -382,15 +482,19 @@ export class BountyDetailStore {
 
 	/** Clean up all subscriptions */
 	destroy() {
+		this.#active = false;
+		this.#cancelSpentCheck();
+		this.#consentedMint = null;
+		this.#rebuildPending = false;
+		if (this.#rebuildTimer) clearTimeout(this.#rebuildTimer);
+		this.#rebuildTimer = null;
+		this.#relatedCoverage = null;
+		this.#globalCoverage = null;
 		this.#loadGeneration++;
 		this.#rebuildVersion++;
 		if (this.#projection) projectionRegistry.remove(`detail:${this.#projection.bountyAddress}`);
 		this.#combinedSub?.unsubscribe();
 		this.#combinedSub = null;
-		if (this.#spentCheckTimer) {
-			clearTimeout(this.#spentCheckTimer);
-			this.#spentCheckTimer = null;
-		}
 		if (this.#loadingTimer) {
 			clearTimeout(this.#loadingTimer);
 			this.#loadingTimer = null;

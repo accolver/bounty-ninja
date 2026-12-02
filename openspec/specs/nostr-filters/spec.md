@@ -28,7 +28,7 @@ The `limit` parameter MUST default to `50`. The returned filter MUST have
 ### Requirement: Pledges For Task Filter
 
 The module SHALL export a function `pledgesForTaskFilter()` that returns a
-`Filter` matching all Kind 73002 pledge events referencing a specific task
+`Filter` matching all Kind 7302 pledge events referencing a specific task
 address via the `#a` tag.
 
 ```typescript
@@ -39,14 +39,14 @@ function pledgesForTaskFilter(taskAddress: string): Filter;
 
 - **WHEN** `pledgesForTaskFilter("37300:pubkey123:task-1")` is called
 - **THEN** the returned filter MUST be
-  `{ kinds: [73002], "#a": ["37300:pubkey123:task-1"] }`
+  `{ kinds: [7302], "#a": ["37300:pubkey123:task-1"] }`
 
 ---
 
 ### Requirement: Solutions For Task Filter
 
 The module SHALL export a function `solutionsForTaskFilter()` that returns a
-`Filter` matching all Kind 73001 solution events referencing a specific task
+`Filter` matching all Kind 7301 solution events referencing a specific task
 address.
 
 ```typescript
@@ -57,7 +57,7 @@ function solutionsForTaskFilter(taskAddress: string): Filter;
 
 - **WHEN** `solutionsForTaskFilter("37300:pubkey123:task-1")` is called
 - **THEN** the returned filter MUST be
-  `{ kinds: [73001], "#a": ["37300:pubkey123:task-1"] }`
+  `{ kinds: [7301], "#a": ["37300:pubkey123:task-1"] }`
 
 ---
 
@@ -82,7 +82,7 @@ function votesForTaskFilter(taskAddress: string): Filter;
 ### Requirement: Payout For Task Filter
 
 The module SHALL export a function `payoutForTaskFilter()` that returns a
-`Filter` matching Kind 73004 payout events referencing a specific task
+`Filter` matching Kind 7304 payout events referencing a specific task
 address.
 
 ```typescript
@@ -93,7 +93,7 @@ function payoutForTaskFilter(taskAddress: string): Filter;
 
 - **WHEN** `payoutForTaskFilter("37300:pubkey123:task-1")` is called
 - **THEN** the returned filter MUST be
-  `{ kinds: [73004], "#a": ["37300:pubkey123:task-1"] }`
+  `{ kinds: [7304], "#a": ["37300:pubkey123:task-1"] }`
 
 ---
 

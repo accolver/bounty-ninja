@@ -8,6 +8,14 @@ import {
 	type PaymentOperationRecovery
 } from './payment-journal';
 import { assertPaymentWritesEnabled } from '$lib/utils/env';
+import { assertProofClaimAuthorizationAvailable } from './proof-claim-policy';
+
+/** Only new pledge/release spending depends on an available claim protocol. */
+function assertNewSpendAuthorized(intent: PaymentOperationIntent): void {
+	if (intent.kind === 'pledge' || intent.kind === 'release') {
+		assertProofClaimAuthorizationAvailable();
+	}
+}
 
 export interface CreatedPaymentOutputs {
 	proofs?: Proof[];
@@ -119,6 +127,9 @@ async function spendPrepared(
 	record: PaymentOperationRecord,
 	driver: PaymentOperationDriver
 ): Promise<PaymentOperationRecord> {
+	// A prepared record has not spent. Resuming it is a new-spend boundary,
+	// unlike recovering persisted outputs or retrying an exact signed event.
+	assertNewSpendAuthorized(record.intent);
 	const spending = await journal.transition(record.id, 'spending');
 	let outputs: CreatedPaymentOutputs;
 	try {
@@ -135,16 +146,23 @@ async function spendPrepared(
 	return signOutputs(journal, created, driver);
 }
 
+/** Check both write and claim policy before allocating a new operation journal. */
 export async function startPaymentOperation(
 	intent: PaymentOperationIntent,
 	driver: PaymentOperationDriver,
 	journal: PaymentOperationJournal = paymentJournal
 ): Promise<PaymentOperationRecord> {
 	assertPaymentWritesEnabled();
+	assertNewSpendAuthorized(intent);
 	const prepared = await journal.create(intent);
 	return spendPrepared(journal, prepared, driver);
 }
 
+/**
+ * Existing outputs/signed events may recover under the payment-write flag.
+ * Prepared pledge/release records must pass new-spend authorization; uncertain
+ * spends are never repeated. Recovery itself confers no financial authority.
+ */
 export async function resumePaymentOperation(
 	id: string,
 	driver: PaymentOperationDriver,

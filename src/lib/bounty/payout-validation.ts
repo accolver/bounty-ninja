@@ -1,6 +1,10 @@
 import type { CashuTokenVerification, PledgeVerification, ProofIdentity } from '$lib/cashu/types';
 import { normalizeMintUrl } from '$lib/cashu/proof-identity';
 import { nut11KeyMatchesXOnly } from '$lib/cashu/p2pk';
+import {
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+	PROOF_CLAIM_POLICY_VERSION
+} from '$lib/cashu/proof-claim-policy';
 import type { Payout, PayoutValidation, Pledge, Solution } from './types';
 
 export interface PayoutValidationContext {
@@ -18,6 +22,14 @@ export interface PayoutValidationContext {
 
 /** Validate one payout without allowing it to select or redirect the winner. */
 export function validatePayout(payout: Payout, context: PayoutValidationContext): PayoutValidation {
+	if (!PROOF_CLAIM_AUTHORIZATION_AVAILABLE) {
+		return {
+			payout,
+			status: 'unavailable',
+			sourcePledgeId: payout.sourcePledgeId,
+			reasons: ['ownership_unverified']
+		};
+	}
 	const reasons: string[] = [];
 	const sourcePledge = payout.sourcePledgeId
 		? context.activePledgesById.get(payout.sourcePledgeId)
@@ -26,6 +38,12 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 	const sourceVerification = payout.sourcePledgeId
 		? context.pledgeVerifications.get(payout.sourcePledgeId)
 		: undefined;
+	if (
+		token?.policyVersion !== PROOF_CLAIM_POLICY_VERSION ||
+		sourceVerification?.policyVersion !== PROOF_CLAIM_POLICY_VERSION
+	) {
+		reasons.push('stale_claim_policy');
+	}
 
 	if (!context.winner) reasons.push('consensus_not_unique');
 	if (!payout.paymentPubkey) reasons.push('missing_payment_key');

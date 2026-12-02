@@ -9,8 +9,12 @@ import type {
 } from './types';
 import { normalizeMintUrl } from './proof-identity';
 import { nut11KeyMatchesXOnly } from './p2pk';
+import {
+	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
+	PROOF_CLAIM_POLICY_VERSION
+} from './proof-claim-policy';
 
-export const PLEDGE_VERIFICATION_POLICY_VERSION = 1;
+export const PLEDGE_VERIFICATION_POLICY_VERSION = PROOF_CLAIM_POLICY_VERSION;
 
 export interface P2PKProofCondition {
 	target: string;
@@ -77,6 +81,7 @@ function deriveProofState(states: readonly ProofState[] | null): PledgeVerificat
 export function validatePledge(input: PledgeValidationInput): PledgeVerification {
 	const reasons: PledgeInvalidReason[] = [];
 	const { decoded, pledge } = input;
+	if (!PROOF_CLAIM_AUTHORIZATION_AVAILABLE) reasons.push('ownership_unverified');
 
 	if (pledge.bountyAddress !== input.bountyAddress) reasons.push('wrong_bounty');
 	if (!decoded) return result(input, 'invalid', [...reasons, 'decode_failed'], null, null);
@@ -163,7 +168,10 @@ export function validatePledge(input: PledgeValidationInput): PledgeVerification
 
 	const uniqueReasons = [...new Set(reasons)];
 	const invalidReasons = uniqueReasons.filter(
-		(reason) => reason !== 'mint_unavailable' && reason !== 'pending_proof'
+		(reason) =>
+			reason !== 'mint_unavailable' &&
+			reason !== 'pending_proof' &&
+			reason !== 'ownership_unverified'
 	);
 	const status: VerificationStatus =
 		invalidReasons.length > 0 ? 'invalid' : uniqueReasons.length > 0 ? 'unavailable' : 'valid';

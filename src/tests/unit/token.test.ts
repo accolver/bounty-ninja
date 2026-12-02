@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Proof, Token } from '@cashu/cashu-ts';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 // Mock the lazy loader so we don't need the real @cashu/cashu-ts module
 const mockGetEncodedTokenV4 = vi.fn();
@@ -135,7 +136,7 @@ describe('decodeToken', () => {
 		expect(result!.amount).toBe(31);
 	});
 
-	it('handles token with zero proofs', async () => {
+	it('rejects a token with zero proofs', async () => {
 		mockGetDecodedToken.mockReturnValue({
 			mint: MINT_URL,
 			proofs: [],
@@ -143,9 +144,59 @@ describe('decodeToken', () => {
 		} as Token);
 
 		const result = await decodeToken('cashuBempty');
-		expect(result).not.toBeNull();
-		expect(result!.amount).toBe(0);
-		expect(result!.proofs).toHaveLength(0);
+		expect(result).toBeNull();
+	});
+
+	it('rejects oversized input before decoding, including the amount helper', async () => {
+		const input = 'x'.repeat(SECURITY_LIMITS.maxTokenCharacters + 1);
+		expect(await decodeToken(input)).toBeNull();
+		expect(await getTokenAmount(input)).toBe(0);
+		expect(mockGetDecodedToken).not.toHaveBeenCalled();
+	});
+
+	it('accepts the exact character and proof budgets and rejects one extra proof', async () => {
+		mockGetDecodedToken.mockReturnValue({
+			mint: MINT_URL,
+			proofs: Array.from({ length: SECURITY_LIMITS.maxTokenProofs }, () => mockProof(1))
+		});
+		expect(await decodeToken('x'.repeat(SECURITY_LIMITS.maxTokenCharacters))).toMatchObject({
+			amount: 256
+		});
+		mockGetDecodedToken.mockReturnValue({
+			mint: MINT_URL,
+			proofs: Array.from({ length: SECURITY_LIMITS.maxTokenProofs + 1 }, () => mockProof(1))
+		});
+		expect(await decodeToken('cashuBoversized')).toBeNull();
+	});
+
+	it.each([NaN, Infinity, -1, 0, 0.5, Number.MAX_SAFE_INTEGER + 1])(
+		'rejects nonpositive or unsafe proof amount %s',
+		async (amount) => {
+			mockGetDecodedToken.mockReturnValue({ mint: MINT_URL, proofs: [mockProof(amount)] });
+			expect(await decodeToken('cashuBamount')).toBeNull();
+		}
+	);
+
+	it('rejects unsafe aggregate amounts', async () => {
+		mockGetDecodedToken.mockReturnValue({
+			mint: MINT_URL,
+			proofs: [mockProof(Number.MAX_SAFE_INTEGER), mockProof(1)]
+		});
+		expect(await decodeToken('cashuBsum')).toBeNull();
+	});
+
+	it('never logs decoder exceptions containing bearer tokens or proof secrets', async () => {
+		const warn = vi.spyOn(console, 'warn');
+		const error = vi.spyOn(console, 'error');
+		mockGetDecodedToken.mockImplementation(() => {
+			throw new Error('cashuBSECRET proof-secret');
+		});
+		expect(await decodeToken('cashuBSECRET')).toBeNull();
+		expect(await getTokenAmount('cashuBSECRET')).toBe(0);
+		expect(warn).not.toHaveBeenCalled();
+		expect(error).not.toHaveBeenCalled();
+		warn.mockRestore();
+		error.mockRestore();
 	});
 
 	it('handles token without memo', async () => {

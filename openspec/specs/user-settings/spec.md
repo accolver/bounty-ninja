@@ -6,9 +6,11 @@ The application SHALL provide a settings page at
 `src/routes/settings/+page.svelte` that allows authenticated users to manage
 their relay list, preferred Cashu mint, and theme preference.
 
-The settings page SHALL require NIP-07 authentication. If the user is not
-authenticated, the page SHALL display a prompt to log in via a NIP-07 browser
-extension.
+The settings page SHALL require an active matching NIP-07 extension or NIP-46
+bunker signer. If the user is not authenticated, the page SHALL display a login
+prompt. There is no nsec login or private-key input. Only a remembered public
+identity is persisted for display/reconnect; it SHALL NOT authenticate the user
+or authorize writes. Bunker connection credentials SHALL remain session-only.
 
 All user settings SHALL be persisted to `localStorage` under a namespaced key
 `bounty.ninja:settings` as a JSON-serialized object.
@@ -103,8 +105,9 @@ The selected mint SHALL be persisted to `localStorage` and used by the
 - **WHEN** a user enters a new mint URL and confirms the selection
 - **THEN** the preferred mint SHALL be updated in `localStorage`
 - **THEN** a toast notification SHALL confirm "Preferred mint updated"
-- **THEN** the new mint SHALL be used for subsequent pledge and solution fee
-  operations
+- **THEN** the preference SHALL apply where a default mint is needed; it SHALL
+  NOT override an existing bounty's mint or enable blocked financial operations
+- **AND** solution submission SHALL remain fee-free
 
 #### Scenario: Reset to default mint
 
@@ -174,7 +177,7 @@ current user.
 
 #### Scenario: User logs in
 
-- **WHEN** a user authenticates via NIP-07 and their pubkey is set
+- **WHEN** a user authenticates via NIP-07 or NIP-46 and their pubkey is set
 - **THEN** the store SHALL subscribe to Kind 0 events for that pubkey
 - **THEN** the store SHALL populate profile fields from the most recent Kind 0
   event content (JSON-parsed)

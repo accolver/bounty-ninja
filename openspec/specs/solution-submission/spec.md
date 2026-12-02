@@ -4,8 +4,9 @@
 
 The system SHALL provide a `SolutionForm.svelte` component at
 `src/lib/components/solution/SolutionForm.svelte` for submitting solutions to
-tasks. The form SHALL collect: markdown description (proof of work), optional
-deliverable URL, and the anti-spam fee payment. The form SHALL use Svelte 5
+bounties. The form SHALL collect: markdown description (proof of work), optional
+safe deliverable URL, and the solver's compressed Minibits public payment key.
+It SHALL NOT accept private keys. The form SHALL use Svelte 5
 runes for all reactive state.
 
 #### Scenario: SolutionForm visibility based on task status
@@ -21,88 +22,38 @@ runes for all reactive state.
 
 #### Scenario: SolutionForm hidden for unauthenticated users
 
-- **WHEN** the user is not authenticated via NIP-07
+- **WHEN** the user has no active matching NIP-07 or NIP-46 signer
 - **THEN** the SolutionForm SHALL NOT be rendered
 - **AND** a message SHALL display: "Sign in with a Nostr extension to submit a
   solution"
 
-### Requirement: Anti-Spam Fee Validation
+### Requirement: Fee-Free Solution Submission
 
-The system SHALL require every solution submission to include a Cashu token as
-an anti-spam fee. The fee amount MUST be between `PUBLIC_MIN_SUBMISSION_FEE`
-(default: 10 sats) and `PUBLIC_MAX_SUBMISSION_FEE` (default: 100 sats) as
-defined in environment variables. If the task specifies a `["fee", "<sats>"]`
-tag, the fee MUST match that exact amount. The anti-spam fee token is NOT
-P2PK-locked — it is immediately claimable by the task creator as compensation
-for reviewing submissions. The fee is non-refundable regardless of vote outcome.
-See PRD Section 6.4.
+Solutions SHALL be fee-free. The form and blueprint SHALL NOT create, require,
+or publish public bearer anti-spam tokens. A historical bounty `fee` tag SHALL
+NOT require a payment. Fee-free Nostr solution submission SHALL remain available
+when payment writes or proof-claim authorization are unavailable, subject to
+normal authentication, lifecycle, connectivity, and rate-limit checks.
 
-#### Scenario: Fee within valid range
+#### Scenario: Submission while payments are unavailable
 
-- **WHEN** the task specifies a fee of 21 sats via `["fee", "21"]` tag
-- **THEN** the SolutionForm SHALL require exactly 21 sats as the anti-spam fee
-- **AND** the fee amount SHALL be displayed to the user before submission
+- **WHEN** an authenticated solver submits a valid solution to an eligible bounty
+- **THEN** no mint mutation or Cashu fee SHALL be required
+- **AND** the event SHALL contain no bearer fee token
+- **AND** the payment-key declaration SHALL NOT be treated as proof ownership or
+  a promise that funding/release is available
 
-#### Scenario: Fee below minimum
+### Requirement: Kind 7301 Solution Event Construction
 
-- **WHEN** a solution event is received with a `["cashu", "<token>"]` tag
-  containing less than `PUBLIC_MIN_SUBMISSION_FEE` sats
-- **THEN** the system SHALL flag the solution as "Insufficient anti-spam fee"
-- **AND** the solution SHALL be displayed with a warning badge: "Insufficient
-  anti-spam fee"
-
-#### Scenario: Fee above maximum
-
-- **WHEN** a user attempts to submit a solution with a fee exceeding
-  `PUBLIC_MAX_SUBMISSION_FEE` sats
-- **THEN** the form SHALL display a validation error: "Submission fee must not
-  exceed 100 sats"
-- **AND** SHALL prevent submission
-
-#### Scenario: Missing anti-spam fee
-
-- **WHEN** a solution event is received without a `["cashu", "<token>"]` tag
-- **THEN** the system SHALL display the solution with a warning badge: "No
-  anti-spam fee"
-- **AND** the solution SHALL still be visible but flagged as unverified per PRD
-  Section 13.4
-
-#### Scenario: Task with no fee tag
-
-- **WHEN** a task does not include a `["fee", "<sats>"]` tag
-- **THEN** the SolutionForm SHALL default to `PUBLIC_MIN_SUBMISSION_FEE` (10
-  sats) as the required fee
-- **AND** SHALL allow the user to increase the fee up to
-  `PUBLIC_MAX_SUBMISSION_FEE` (100 sats)
-
-### Requirement: Anti-Spam Fee Token Creation
-
-The anti-spam fee token SHALL be a plain (non-P2PK-locked) Cashu token that the
-task creator can immediately claim. This differs from pledge tokens which are
-P2PK-locked.
-
-#### Scenario: Create unlocked anti-spam fee token
-
-- **WHEN** the user submits a solution
-- **THEN** the system SHALL mint a Cashu token for the fee amount WITHOUT P2PK
-  locking
-- **AND** the token SHALL be immediately claimable by anyone (the task creator
-  claims it as review compensation)
-- **AND** the encoded token SHALL be placed in the `["cashu", "<token>"]` tag of
-  the Kind 73001 event
-
-### Requirement: Kind 73001 Solution Event Construction
-
-The system SHALL construct a Kind 73001 event with the following tag structure
-as defined in PRD Section 6.4:
+The system SHALL construct a Kind 7301 event using
+`src/lib/bounty/blueprints.ts` with the following tag structure:
 
 **Required tags:**
 
 - `["a", "37300:<task-creator-pubkey>:<d-tag>", "<relay-hint>"]` — task
   reference
 - `["p", "<task-creator-pubkey>"]` — for notifications to the task creator
-- `["cashu", "<serialized-cashu-token>"]` — anti-spam fee token (NOT
-  P2PK-locked)
+- `["payment", "cashu", "<compressed-key>"]` — solver's declared payment key
 - `["client", "bounty.ninja"]` — application identifier
 
 **Optional tags:**
@@ -114,7 +65,7 @@ as defined in PRD Section 6.4:
 #### Scenario: Complete solution event with all required tags
 
 - **WHEN** a solution event is constructed
-- **THEN** the event MUST contain `a`, `p`, `cashu`, and `client` tags
+- **THEN** the event MUST contain `a`, `p`, `payment`, and `client` tags
 - **AND** the `a` tag SHALL reference the task's NIP-33 address
 - **AND** the `p` tag SHALL contain the task creator's pubkey
 
@@ -147,19 +98,18 @@ The SolutionForm SHALL validate all inputs before allowing submission.
 
 ### Requirement: Solution Publishing and Optimistic Update
 
-After anti-spam token creation and event construction, the system SHALL sign the
-event via NIP-07, publish to all connected relays, and optimistically update the
+After event construction, the system SHALL sign the event via the active matching
+NIP-07 or NIP-46 signer, publish to configured relays, and optimistically update the
 local `EventStore`.
 
 #### Scenario: Successful solution submission end-to-end
 
-- **WHEN** the user submits a valid solution with anti-spam fee
-- **THEN** the system SHALL: (1) create the anti-spam fee Cashu token, (2)
-  construct the Kind 73001 event, (3) sign via NIP-07, (4) add to `EventStore`
-  optimistically, (5) publish to all relays
+- **WHEN** the user submits a valid fee-free solution
+- **THEN** the system SHALL construct the Kind 7301 event, sign via NIP-07 or
+  NIP-46, validate and add it to `EventStore`, and publish to configured relays
 - **AND** the solution SHALL appear in the `SolutionList` component immediately
 - **AND** the task's `solutionCount` SHALL increment
-- **AND** a success toast SHALL display: "Solution submitted!"
+- **AND** success SHALL be reported only after at least one relay accepts
 
 #### Scenario: Task status transition on first solution
 

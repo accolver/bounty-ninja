@@ -23,6 +23,14 @@ export interface FixtureToken {
 export class E2EServices {
 	constructor(private readonly request: APIRequestContext) {}
 
+	async sign(role: TestRole, template: EventTemplate): Promise<NostrEvent> {
+		const response = await this.request.post(`${RELAY_URL.replace('ws:', 'http:')}/fixtures/sign`, {
+			data: { role, template }
+		});
+		expect(response.ok()).toBe(true);
+		return response.json();
+	}
+
 	async publish(role: TestRole, template: EventTemplate): Promise<NostrEvent> {
 		const response = await this.request.post(
 			`${RELAY_URL.replace('ws:', 'http:')}/fixtures/publish`,
@@ -78,7 +86,7 @@ export async function authenticateAs(page: Page, role: TestRole): Promise<void> 
 	await page.addInitScript(mockNip07Script(role));
 }
 
-export { TEST_PUBKEYS, MINT_FIXTURE_URL, MINT_URL, RELAY_URL };
+export { TEST_PUBKEYS, MINT_FIXTURE_URL, MINT_URL, RELAY_URL, SECONDARY_RELAY_URL };
 
 export const test = base.extend<{ hermeticNetwork: void; services: E2EServices }>({
 	hermeticNetwork: [

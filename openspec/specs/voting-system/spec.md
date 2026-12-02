@@ -2,9 +2,14 @@
 
 ### Requirement: Vote Weight Calculation
 
-The module at `src/lib/task/voting.ts` SHALL export a pure function
+The module at `src/lib/bounty/voting.ts` SHALL export a pure function
 `calculateVoteWeight()` that computes a single voter's weight as their total
 pledge amount in sats (linear weighting: 1 sat = 1 vote weight).
+
+Production inputs SHALL come only from the shared authorized financial
+projection. These arithmetic examples do not authorize raw public claims.
+Under proof-claim policy version 2, ordinary public tokens contribute zero voting
+power and cannot establish consensus, even if their issuance and locks validate.
 
 ```typescript
 function calculateVoteWeight(pledgeAmountSats: number): number;
@@ -51,6 +56,7 @@ interface VoteTally {
   quorum: number;
   isApproved: boolean;
   isRejected: boolean;
+  isTied: boolean;
   quorumPercent: number;
 }
 ```
@@ -58,8 +64,8 @@ interface VoteTally {
 #### Scenario: VoteTally fields are present
 
 - **WHEN** a `VoteTally` object is returned from `tallyVotes()`
-- **THEN** it MUST contain all six fields: `approveWeight`, `rejectWeight`,
-  `quorum`, `isApproved`, `isRejected`, `quorumPercent`
+- **THEN** it MUST contain `approveWeight`, `rejectWeight`, `quorum`,
+  `isApproved`, `isRejected`, `isTied`, and `quorumPercent`
 
 ---
 
@@ -70,7 +76,7 @@ a specific solution, applying linear weighting and quorum logic.
 
 ```typescript
 function tallyVotes(
-  votes: Array<{ pubkey: string; choice: "approve" | "reject" }>,
+  votes: Vote[],
   pledgesByPubkey: Map<string, number>,
   totalPledgedSats: number,
 ): VoteTally;
@@ -78,32 +84,35 @@ function tallyVotes(
 
 The function MUST:
 
-1. Deduplicate votes by pubkey — only the LATEST vote per pubkey counts (last
-   entry in the array wins)
+1. Deduplicate votes by pubkey — only the latest vote in deterministic
+   `(created_at, id)` order counts, independent of arrival order
 2. Ignore votes from pubkeys NOT present in `pledgesByPubkey` (non-pledgers
    cannot vote)
 3. Calculate each voter's weight as their pledge amount (linear)
 4. Sum approve weights and reject weights separately
-5. Calculate quorum as `totalPledgedSats * 0.5`
+5. Calculate quorum as `totalPledgedSats * getVoteQuorumFraction()` (default 66%,
+   from `PUBLIC_VOTE_QUORUM_PERCENT` / `config.payments.voteQuorumPercent`)
 6. Set `isApproved` to `true` only when `approveWeight > rejectWeight` AND
    `approveWeight >= quorum`
 7. Set `isRejected` to `true` only when `rejectWeight > approveWeight` AND
    `rejectWeight >= quorum`
-8. Calculate `quorumPercent` as
-   `(Math.max(approveWeight, rejectWeight) / quorum) * 100`
+8. Set `isTied` when approve and reject weights are equal and positive
+9. Calculate participation `quorumPercent` as
+   `((approveWeight + rejectWeight) / totalPledgedSats) * 100`, or zero when
+   there is no trusted funding
 
 #### Scenario: Unanimous approval meets quorum
 
 - **WHEN** a task has `totalPledgedSats: 10000` and one voter with 10000 sats
   pledged votes `"approve"`
 - **THEN** `approveWeight` MUST be `10000`, `rejectWeight` MUST be `0`, `quorum`
-  MUST be `5000`, `isApproved` MUST be `true`, `isRejected` MUST be `false`
+  MUST be `6600`, `isApproved` MUST be `true`, `isRejected` MUST be `false`
 
 #### Scenario: Approval does not meet quorum
 
-- **WHEN** a task has `totalPledgedSats: 10000` (quorum = 5000) and one voter
+- **WHEN** a task has `totalPledgedSats: 10000` (default quorum = 6600) and one voter
   with 1 sat pledged votes `"approve"`
-- **THEN** `approveWeight` MUST be `1`, `isApproved` MUST be `false` (1 < 5000
+- **THEN** `approveWeight` MUST be `1`, `isApproved` MUST be `false` (1 < 6600
   quorum)
 
 #### Scenario: Reject outweighs approve and meets quorum
@@ -123,8 +132,9 @@ The function MUST:
 #### Scenario: Duplicate votes — latest wins
 
 - **WHEN** voter A submits `["approve", "reject", "approve"]` (three votes in
-  order)
-- **THEN** only the last vote (`"approve"`) MUST be counted
+  increasing `(created_at, id)` order)
+- **THEN** only the latest vote (`"approve"`) MUST be counted regardless of
+  delivery order
 
 #### Scenario: Zero total pledged sats
 
@@ -135,7 +145,7 @@ The function MUST:
 
 - **WHEN** one funder pledges 100 sats and votes `"approve"` with
   `totalPledgedSats: 100`
-- **THEN** `approveWeight` MUST be `100`, `quorum` MUST be `50` (100 * 0.5),
+- **THEN** `approveWeight` MUST be `100`, `quorum` MUST be `66` (100 * 0.66),
   `isApproved` MUST be `true`
 
 #### Scenario: Tie between approve and reject
@@ -147,6 +157,6 @@ The function MUST:
 
 #### Scenario: Quorum percent calculation
 
-- **WHEN** `approveWeight` is `2500`, `rejectWeight` is `1000`, and `quorum` is
-  `5000`
-- **THEN** `quorumPercent` MUST be `50` (2500/5000 * 100)
+- **WHEN** `approveWeight` is `2500`, `rejectWeight` is `1000`, and total trusted
+  funding is `10000`
+- **THEN** `quorumPercent` MUST be `35` ((2500 + 1000)/10000 * 100)

@@ -3,44 +3,44 @@
 ### Requirement: EventFactory Initialization
 
 The system SHALL initialize an Applesauce `EventFactory` instance configured
-with the NIP-07 signer from `$lib/nostr/signer.svelte.ts`. The `EventFactory`
-MUST be the sole mechanism for constructing and signing Nostr events. The
+with the active NIP-07 or NIP-46 signer from `$lib/nostr/signer.svelte.ts`.
+Blueprints construct unsigned templates; `EventFactory` mediates signing. The
 factory SHALL be created lazily on first write operation, not at app startup.
 
 #### Scenario: Factory creation with authenticated user
 
-- **WHEN** a user is authenticated via NIP-07 and initiates their first write
+- **WHEN** a user has an active matching NIP-07 or NIP-46 signer and initiates a write
   operation
-- **THEN** an `EventFactory` instance SHALL be created with the NIP-07 signer
+- **THEN** an `EventFactory` instance SHALL be created with the active signer
   from `applesauce-signers`
 - **AND** the factory SHALL be reused for all subsequent write operations in the
   session
 
 #### Scenario: Factory creation without authentication
 
-- **WHEN** a write operation is attempted without NIP-07 authentication
-- **THEN** the system SHALL reject the operation with an error message "Sign in
-  with a Nostr extension to continue"
+- **WHEN** a write operation is attempted without an active matching signer
+- **THEN** the system SHALL reject the operation and require authentication
 - **AND** no `EventFactory` SHALL be instantiated
 
 ### Requirement: Event Blueprint Registration
 
-The system SHALL define Applesauce EventFactory blueprints in
-`src/lib/task/blueprints.ts` for all five task event kinds: Kind 37300
-(task), Kind 73002 (pledge), Kind 73001 (solution), Kind 1018 (vote), and Kind
-73004 (payout). Each blueprint MUST produce a valid unsigned Nostr event with
-the correct `kind`, `tags`, and `content` fields as specified in PRD Section 6.
+The system SHALL define event template blueprints in
+`src/lib/bounty/blueprints.ts` for Kind 37300 (bounty), Kind 7302 (pledge),
+Kind 7301 (solution), Kind 1018 (vote), Kind 7304 (payout), Kind 7305 (retraction),
+and Kind 7306 (reputation). Each blueprint MUST produce an unsigned Nostr event
+with the correct `kind`, `tags`, and `content` fields. Constructing a template
+SHALL NOT bypass the claim-authorization gate for financial publication.
 
 #### Scenario: Task blueprint produces correct event structure
 
 - **WHEN** the task blueprint is invoked with title, description, reward,
-  tags, deadline, mint URL, and submission fee
+  tags, deadline, and mint URL
 - **THEN** the resulting unsigned event SHALL have `kind: 37300`
 - **AND** SHALL include tags: `["d", "<unique-id>"]`, `["title", "<title>"]`,
-  `["reward", "<amount>", "sat"]`, `["client", "bounty.ninja"]`
+  `["reward", "<amount>"]`, `["client", "bounty.ninja"]`
 - **AND** SHALL include optional tags when provided: `["t", "<tag>"]`
-  (repeatable), `["expiration", "<unix-timestamp>"]`, `["mint", "<url>"]`,
-  `["fee", "<sats>"]`
+  (repeatable), `["expiration", "<unix-timestamp>"]`, `["mint", "<url>"]`
+- **AND** SHALL NOT publish a submission `fee` tag or public bearer solution fee
 - **AND** the `content` field SHALL contain the markdown description
 
 #### Scenario: Blueprint for each event kind
@@ -49,17 +49,19 @@ the correct `kind`, `tags`, and `content` fields as specified in PRD Section 6.
 - **THEN** the resulting event MUST include the `["client", "bounty.ninja"]` tag as
   specified in PRD Section 6
 
-### Requirement: NIP-07 Signing Flow
+### Requirement: External Nostr Signing Flow
 
-The system SHALL sign all events via the NIP-07 browser extension signer
-(`window.nostr.signEvent()`). The application MUST NOT handle, store, or
-transmit private keys under any circumstances. Signing SHALL be mediated through
-`applesauce-signers`.
+The system SHALL sign events via an active NIP-07 browser extension or NIP-46
+bunker through `applesauce-signers`. It SHALL NOT accept nsec or identity/payment
+private-key input. A remembered public identity is display/reconnect state only;
+writes require a ready matching signer. Bunker connection credentials SHALL
+remain session-only. Returned events SHALL have their signature and author
+verified before local ingestion and publication.
 
 #### Scenario: Successful signing
 
-- **WHEN** an unsigned event is passed to the NIP-07 signer
-- **THEN** the signer extension SHALL be invoked to sign the event
+- **WHEN** an unsigned event is passed to the active signer
+- **THEN** the extension or bunker SHALL be invoked to sign the event
 - **AND** the signed event SHALL include a valid `sig` field and computed `id`
 
 #### Scenario: User rejects signing
@@ -95,7 +97,8 @@ operation SHALL be considered successful if at least one relay confirms receipt
 - **WHEN** every connected relay rejects or fails to acknowledge the event
 - **THEN** the system SHALL display a toast notification with the error: "Failed
   to publish event. Check relay connectivity."
-- **AND** the optimistic local update SHALL be rolled back
+- **AND** the validated local event SHALL remain available for retry; relay
+  rejection SHALL NOT be reported as publication success
 
 #### Scenario: Partial relay failure
 
@@ -112,15 +115,17 @@ updates instantly without waiting for relay round-trips. See PRD Section 7.4.
 #### Scenario: Optimistic insert on publish
 
 - **WHEN** an event is successfully signed
-- **THEN** the event SHALL be added to `eventStore` via `eventStore.add(signed)`
-  immediately
+- **THEN** the event SHALL pass local ingestion validation before insertion into
+  `EventStore`
 - **AND** the Svelte 5 rune-based stores (`tasks.svelte.ts`,
   `task-detail.svelte.ts`) SHALL reactively update
 - **AND** the UI SHALL reflect the new event within the same render cycle
 
-#### Scenario: Rollback on total publish failure
+#### Scenario: Retain exact event on total publish failure
 
 - **WHEN** all relays reject the published event
-- **THEN** the optimistically inserted event SHALL be removed from the
-  `EventStore`
-- **AND** the UI SHALL revert to its previous state
+- **THEN** the validated local event SHALL be retained and failure reported
+- **AND** a recoverable payment journal SHALL retain the exact signed event for
+  retry rather than generating another token or event
+- **AND** neither local insertion nor relay acceptance SHALL establish proof-claim
+  authorization or trusted financial value

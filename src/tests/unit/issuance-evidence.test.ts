@@ -38,4 +38,28 @@ describe('mint issuance evidence', () => {
 		const { dleq: _dleq, ...withoutDleq } = proof;
 		await expect(verifyProofIssuance(withoutDleq, wallet)).resolves.toBe('missing');
 	});
+
+	it('does not let cached public keys authenticate altered secrets or DLEQ evidence', async () => {
+		await expect(verifyProofIssuance(proof, wallet)).resolves.toBe('valid');
+		await expect(
+			verifyProofIssuance({ ...proof, secret: 'copied-and-altered' }, wallet)
+		).resolves.toBe('invalid');
+		await expect(
+			verifyProofIssuance(
+				{
+					...proof,
+					dleq: { ...proof.dleq!, r: '0'.repeat(64) }
+				},
+				wallet
+			)
+		).resolves.toBe('invalid');
+	});
+
+	it('does not reuse issuance keys across mint wallet instances', async () => {
+		await expect(verifyProofIssuance(proof, wallet)).resolves.toBe('valid');
+		const otherWallet = {
+			keyChain: { ensureKeysetKeys: async () => ({ id: 'id', keys: { 1: proof.C } }) }
+		} as unknown as Wallet;
+		await expect(verifyProofIssuance(proof, otherWallet)).resolves.toBe('invalid');
+	});
 });

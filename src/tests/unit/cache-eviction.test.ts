@@ -1,273 +1,176 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { NostrEvent } from 'nostr-tools';
-
-// Mock dependencies before importing the module under test
-vi.mock('$lib/nostr/cache', () => ({
-	getDatabase: vi.fn()
-}));
-
-vi.mock('nostr-idb', () => ({
-	getEventsForFilters: vi.fn(),
-	deleteEventsByIds: vi.fn()
-}));
-
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addEvents, openDB, type NostrIDBDatabase } from 'nostr-idb';
+import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import {
-	getCacheEventCount,
-	estimateCacheSize,
-	scheduleEviction,
-	emergencyEviction
-} from '$lib/nostr/cache-eviction';
+	PublicCacheBudget,
+	readPublicCacheBatch,
+	getPublicCacheBudget
+} from '$lib/nostr/ingestion-cache-budget';
+import { inspectEventShape } from '$lib/nostr/ingestion-budget';
+
+vi.mock('$lib/nostr/cache', () => ({ getDatabase: vi.fn() }));
 import { getDatabase } from '$lib/nostr/cache';
-import { getEventsForFilters, deleteEventsByIds } from 'nostr-idb';
+import { estimateCacheSize, getCacheEventCount, scheduleEviction } from '$lib/nostr/cache-eviction';
 
-const mockedGetDatabase = vi.mocked(getDatabase);
-const mockedGetEventsForFilters = vi.mocked(getEventsForFilters);
-const mockedDeleteEventsByIds = vi.mocked(deleteEventsByIds);
-
-/** Helper to create a mock NostrEvent. */
-function makeEvent(overrides: Partial<NostrEvent> = {}): NostrEvent {
-	return {
-		id: Math.random().toString(36).slice(2).padEnd(64, '0'),
-		pubkey: 'b'.repeat(64),
-		kind: 1,
-		created_at: Math.floor(Date.now() / 1000),
-		content: 'test event',
-		tags: [],
-		sig: 'c'.repeat(128),
-		...overrides
-	};
+const secret = generateSecretKey();
+function event(index: number, created_at = Math.floor(Date.now() / 1000)) {
+	return finalizeEvent(
+		{
+			kind: 7305,
+			created_at,
+			content: String(index),
+			tags: [
+				['client', 'bounty.ninja'],
+				['type', 'bounty'],
+				['a', `37300:${'a'.repeat(64)}:test`]
+			]
+		},
+		secret
+	);
 }
 
-describe('cache-eviction', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
+describe('cursor-based public cache budgets', () => {
+	let db: NostrIDBDatabase;
+	beforeEach(async () => {
+		db = await openDB(`cache-budget-${crypto.randomUUID()}`);
+		vi.mocked(getDatabase).mockReturnValue(db);
+	});
+	afterEach(() => {
+		db.close();
+		vi.restoreAllMocks();
 	});
 
-	// ── getCacheEventCount ───────────────────────────────────────────────
-
-	describe('getCacheEventCount', () => {
-		it('returns 0 when no database is available', async () => {
-			mockedGetDatabase.mockReturnValue(null);
-
-			const count = await getCacheEventCount();
-			expect(count).toBe(0);
-		});
-
-		it('returns 0 when database has no events', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockResolvedValue([]);
-
-			const count = await getCacheEventCount();
-			expect(count).toBe(0);
-		});
-
-		it('returns correct count for mocked events', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			const events = [makeEvent(), makeEvent(), makeEvent()];
-			mockedGetEventsForFilters.mockResolvedValue(events);
-
-			const count = await getCacheEventCount();
-			expect(count).toBe(3);
-		});
-
-		it('returns 0 when getEventsForFilters throws', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockRejectedValue(new Error('IDB error'));
-
-			const count = await getCacheEventCount();
-			expect(count).toBe(0);
-		});
-
-		it('calls getEventsForFilters with empty filter', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockResolvedValue([]);
-
-			await getCacheEventCount();
-			expect(mockedGetEventsForFilters).toHaveBeenCalledWith(mockDb, [{}]);
-		});
+	it('counts with IDB count and does not materialize the DB to estimate size', async () => {
+		const events = [event(1), event(2), event(3)];
+		await addEvents(db, events);
+		expect(await getCacheEventCount()).toBe(3);
+		await getPublicCacheBudget(db).maintain();
+		expect(await estimateCacheSize()).toBe(
+			events.reduce((sum, e) => sum + inspectEventShape(e)!.residentBytes, 0)
+		);
 	});
 
-	// ── estimateCacheSize ───────────────────────────────────────────────
-
-	describe('estimateCacheSize', () => {
-		it('returns 0 when no database is available', async () => {
-			mockedGetDatabase.mockReturnValue(null);
-
-			const size = await estimateCacheSize();
-			expect(size).toBe(0);
-		});
-
-		it('returns 0 when database has no events', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockResolvedValue([]);
-
-			const size = await estimateCacheSize();
-			expect(size).toBe(0);
-		});
-
-		it('returns estimated byte size for events', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			const event = makeEvent({ content: 'hello' });
-			mockedGetEventsForFilters.mockResolvedValue([event]);
-
-			const size = await estimateCacheSize();
-			// Size should be JSON.stringify(event).length * 2 (UTF-16)
-			const expectedSize = JSON.stringify(event).length * 2;
-			expect(size).toBe(expectedSize);
-		});
-
-		it('sums sizes across multiple events', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			const event1 = makeEvent({ content: 'short' });
-			const event2 = makeEvent({ content: 'a longer piece of content here' });
-			mockedGetEventsForFilters.mockResolvedValue([event1, event2]);
-
-			const size = await estimateCacheSize();
-			const expectedSize = JSON.stringify(event1).length * 2 + JSON.stringify(event2).length * 2;
-			expect(size).toBe(expectedSize);
-		});
-
-		it('returns 0 when getEventsForFilters throws', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockRejectedValue(new Error('IDB error'));
-
-			const size = await estimateCacheSize();
-			expect(size).toBe(0);
-		});
+	it('sweeps a small flood in bounded batches and keeps ledger/count/bytes bounded', async () => {
+		await addEvents(
+			db,
+			Array.from({ length: 11 }, (_, i) => event(i))
+		);
+		const budget = new PublicCacheBudget(db, { maxEvents: 3, batchSize: 2 });
+		let deleted = 0;
+		let scanned = 0;
+		for (let i = 0; i < 6; i++) {
+			const result = await budget.maintain();
+			expect(result.scanned).toBeLessThanOrEqual(2);
+			expect(budget.count).toBeLessThanOrEqual(3);
+			deleted += result.countEvicted;
+			scanned += result.scanned;
+		}
+		expect(budget.complete).toBe(true);
+		expect(scanned).toBe(11);
+		expect(deleted).toBe(8);
+		expect(await db.count('events')).toBe(3);
+		expect(await budget.persist(event(12))).toBe(false);
 	});
 
-	// ── scheduleEviction ────────────────────────────────────────────────
-
-	describe('scheduleEviction', () => {
-		it('returns zero eviction result when no database is available', async () => {
-			mockedGetDatabase.mockReturnValue(null);
-
-			// Mock setTimeout since requestIdleCallback may not exist in jsdom
-			vi.useFakeTimers();
-			const resultPromise = scheduleEviction(null);
-			vi.runAllTimers();
-			const result = await resultPromise;
-			vi.useRealTimers();
-
-			expect(result).toEqual({ ageEvicted: 0, countEvicted: 0, remaining: 0 });
-		});
-
-		it('returns zero eviction result when cache is empty', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-			mockedGetEventsForFilters.mockResolvedValue([]);
-
-			vi.useFakeTimers();
-			const resultPromise = scheduleEviction(null);
-			vi.runAllTimers();
-			const result = await resultPromise;
-			vi.useRealTimers();
-
-			expect(result).toEqual({ ageEvicted: 0, countEvicted: 0, remaining: 0 });
-		});
+	it('enforces bytes on persisted writes and on incremental legacy-cache reconciliation', async () => {
+		const first = event(1);
+		const cap = inspectEventShape(first)!.residentBytes;
+		const budget = new PublicCacheBudget(db, { maxEvents: 100, maxBytes: cap, batchSize: 2 });
+		await budget.maintain();
+		expect(await budget.persist(first)).toBe(true);
+		expect(await budget.persist(event(2))).toBe(false);
+		expect(budget.estimatedBytes).toBe(cap);
+		await addEvents(db, [event(3), event(4)]);
+		await budget.maintain();
+		await budget.maintain();
+		expect(await db.count('events')).toBe(1);
+		expect(budget.estimatedBytes).toBeLessThanOrEqual(cap);
 	});
 
-	// ── emergencyEviction ───────────────────────────────────────────────
+	it('finds malformed records without relying on an index, cleans used rows, and continues', async () => {
+		await db.put('events', { event: JSON.parse('null'), tags: [] }, '00-null');
+		await db.put('used', { uid: '00-null', date: 1 });
+		await addEvents(db, [event(1), event(2)]);
+		const budget = new PublicCacheBudget(db, { batchSize: 1 });
+		const first = await budget.maintain();
+		expect(first.countEvicted).toBe(1);
+		expect(first.complete).toBe(false);
+		expect(await db.get('used', '00-null')).toBeUndefined();
+		await budget.maintain();
+		await budget.maintain();
+		expect(budget.complete).toBe(true);
+		expect(await db.count('events')).toBe(2);
+	});
 
-	describe('emergencyEviction', () => {
-		it('returns zero eviction result when no database is available', async () => {
-			mockedGetDatabase.mockReturnValue(null);
-			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	it('protects own events from age eviction but not hard resource caps', async () => {
+		const own = event(1, 1);
+		await addEvents(db, [own, event(2, 2)]);
+		const budget = new PublicCacheBudget(db, { maxEvents: 1 });
+		const result = await budget.maintain(own.pubkey);
+		expect(result.ageEvicted).toBe(0);
+		expect(result.countEvicted).toBe(1);
+		expect(await db.count('events')).toBe(1);
+		const age = await budget.maintain(null);
+		expect(age.ageEvicted).toBe(1);
+	});
 
-			const result = await emergencyEviction(null);
+	it('uses bounded read batches with actual primary-key continuation', async () => {
+		await addEvents(db, [event(1), event(2), event(3)]);
+		const first = await readPublicCacheBatch(db, undefined, 2);
+		expect(first.entries).toHaveLength(2);
+		expect(first.complete).toBe(false);
+		const second = await readPublicCacheBatch(db, first.nextKey, 2);
+		expect(second.entries).toHaveLength(1);
+		expect(second.complete).toBe(true);
+		expect(new Set([...first.entries, ...second.entries].map((e) => e.key)).size).toBe(3);
+	});
 
-			expect(result).toEqual({ ageEvicted: 0, countEvicted: 0, remaining: 0 });
-			warnSpy.mockRestore();
+	it('serializes admitted writes without exceeding caps and refuses after stop', async () => {
+		const budget = new PublicCacheBudget(db, { maxEvents: 3 });
+		await budget.maintain();
+		const results = await Promise.all(
+			Array.from({ length: 8 }, (_, i) => budget.persist(event(i)))
+		);
+		expect(results.filter(Boolean)).toHaveLength(3);
+		expect(await db.count('events')).toBe(3);
+		await budget.stop();
+		expect(await budget.persist(event(10))).toBe(false);
+	});
+
+	it('enforces a shared byte cap across two tab-local budgets', async () => {
+		const bytes = inspectEventShape(event(1))!.residentBytes;
+		const first = new PublicCacheBudget(db, { maxEvents: 100, maxBytes: bytes * 2 });
+		const second = new PublicCacheBudget(db, { maxEvents: 100, maxBytes: bytes * 2 });
+		await first.maintain();
+		await second.maintain();
+		expect(await first.persist(event(1))).toBe(true);
+		expect(await second.persist(event(2))).toBe(true);
+		expect(await first.persist(event(3))).toBe(false);
+		expect(await second.persist(event(4))).toBe(false);
+		expect(await db.count('events')).toBe(2);
+	});
+
+	it('bounds the pending write queue and rejects forged persistence input', async () => {
+		const budget = new PublicCacheBudget(db);
+		await budget.maintain();
+		const valid = event(1);
+		const pending = Array.from({ length: 256 }, () => budget.persist(valid));
+		expect(await budget.persist(valid)).toBe(false);
+		expect(await budget.persist({ ...valid, sig: '0'.repeat(128) })).toBe(false);
+		await Promise.all(pending);
+	});
+
+	it('schedules one batch and gracefully handles a missing database', async () => {
+		await addEvents(db, [event(1)]);
+		expect(await scheduleEviction(null)).toMatchObject({
+			remaining: 1,
+			scanned: 1,
+			complete: true
 		});
-
-		it('logs a warning when triggered', async () => {
-			mockedGetDatabase.mockReturnValue(null);
-			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-			await emergencyEviction(null);
-
-			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Emergency eviction triggered'));
-			warnSpy.mockRestore();
-		});
-
-		it('evicts expired events based on maxAgeMs', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-
-			const now = Math.floor(Date.now() / 1000);
-			const oldEvent = makeEvent({
-				id: 'old'.padEnd(64, '0'),
-				created_at: now - 60 * 24 * 60 * 60, // 60 days ago
-				pubkey: 'c'.repeat(64)
-			});
-			const recentEvent = makeEvent({
-				id: 'new'.padEnd(64, '0'),
-				created_at: now - 60, // 1 minute ago
-				pubkey: 'c'.repeat(64)
-			});
-
-			mockedGetEventsForFilters.mockResolvedValue([oldEvent, recentEvent]);
-			mockedDeleteEventsByIds.mockResolvedValue(1);
-
-			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-			const result = await emergencyEviction(null);
-
-			// The old event should have been evicted by age
-			expect(result.ageEvicted).toBe(1);
-			expect(mockedDeleteEventsByIds).toHaveBeenCalled();
-
-			warnSpy.mockRestore();
-			infoSpy.mockRestore();
-		});
-
-		it('protects current user events from eviction', async () => {
-			const mockDb = {} as ReturnType<typeof getDatabase>;
-			mockedGetDatabase.mockReturnValue(mockDb);
-
-			const userPubkey = 'd'.repeat(64);
-			const now = Math.floor(Date.now() / 1000);
-
-			const userEvent = makeEvent({
-				id: 'user'.padEnd(64, '0'),
-				created_at: now - 60 * 24 * 60 * 60, // 60 days ago — would be evicted
-				pubkey: userPubkey
-			});
-			const otherEvent = makeEvent({
-				id: 'other'.padEnd(64, '0'),
-				created_at: now - 60 * 24 * 60 * 60, // 60 days ago
-				pubkey: 'e'.repeat(64)
-			});
-
-			mockedGetEventsForFilters.mockResolvedValue([userEvent, otherEvent]);
-			mockedDeleteEventsByIds.mockResolvedValue(1);
-
-			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-			const result = await emergencyEviction(userPubkey);
-
-			// Only the other event should be evicted, user event is protected
-			expect(result.ageEvicted).toBe(1);
-
-			// Verify the deleted IDs don't include the user's event
-			if (mockedDeleteEventsByIds.mock.calls.length > 0) {
-				const deletedIds = mockedDeleteEventsByIds.mock.calls[0][1] as string[];
-				expect(deletedIds).not.toContain(userEvent.id);
-				expect(deletedIds).toContain(otherEvent.id);
-			}
-
-			warnSpy.mockRestore();
-			infoSpy.mockRestore();
-		});
+		vi.mocked(getDatabase).mockReturnValue(null);
+		expect(await scheduleEviction(null)).toEqual({ ageEvicted: 0, countEvicted: 0, remaining: 0 });
+		expect(await getCacheEventCount()).toBe(0);
+		expect(await estimateCacheSize()).toBe(0);
 	});
 });
