@@ -38,7 +38,7 @@ export function validateRelease(release: unknown, expectedCommit: string): Relea
 	return release;
 }
 
-async function fetchWithRetry(url: string, attempts = 5): Promise<Response> {
+async function fetchWithRetry(url: string, attempts = 10): Promise<Response> {
 	let lastError: unknown;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
 		try {
@@ -49,7 +49,9 @@ async function fetchWithRetry(url: string, attempts = 5): Promise<Response> {
 			lastError = error;
 		}
 		if (attempt < attempts) {
-			await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
+			// Custom-domain propagation after a Pages deploy can lag the
+			// deployment URL; allow up to ~60s of backoff before failing.
+			await new Promise((resolve) => setTimeout(resolve, Math.min(attempt * 2, 8) * 1_000));
 		}
 	}
 	throw lastError instanceof Error ? lastError : new Error(`Unable to fetch ${url}`);
