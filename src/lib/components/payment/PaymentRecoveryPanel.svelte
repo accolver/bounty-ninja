@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { paymentJournal, type PaymentOperationRecord } from '$lib/cashu/payment-journal';
 	import { publishJournaledEvent } from '$lib/cashu/publish-journaled-event';
@@ -13,11 +12,11 @@
 	let retryingIds = $state<Set<string>>(new Set());
 	let loading = $state(true);
 
-	async function refresh() {
+	async function refresh(accountPubkey = accountState.pubkey) {
 		try {
-			operations = accountState.pubkey
-				? await paymentJournal.listPendingForAccount(accountState.pubkey)
-				: [];
+			operations = accountPubkey
+				? await paymentJournal.listPendingForAccount(accountPubkey)
+				: await paymentJournal.listPending();
 		} catch {
 			toastStore.error('Payment recovery data could not be loaded');
 		} finally {
@@ -25,7 +24,11 @@
 		}
 	}
 
-	onMount(refresh);
+	// The panel mounts before sign-in; reload when the active account changes.
+	$effect(() => {
+		const accountPubkey = accountState.pubkey;
+		void refresh(accountPubkey);
+	});
 
 	function exportRecovery(operation: PaymentOperationRecord) {
 		const blob = new Blob([JSON.stringify(operation, null, 2)], {
