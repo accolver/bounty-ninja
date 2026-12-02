@@ -65,8 +65,9 @@ jobs:
 
       - name: Install Playwright browsers
         run: |
+          sudo apt-get update
           for attempt in 1 2 3; do
-            if bunx playwright@1.58.2 install --with-deps chromium firefox webkit; then
+            if node node_modules/@playwright/test/cli.js install --with-deps chromium firefox webkit; then
               exit 0
             fi
             echo "Playwright browser install failed (attempt ${attempt}); retrying..." >&2
