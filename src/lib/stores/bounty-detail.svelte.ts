@@ -261,6 +261,9 @@ export class BountyDetailStore {
 			]);
 			if (generation !== this.#loadGeneration) return;
 			this.#stale = this.#events.bounty !== undefined;
+			// Render cached content without waiting for relay EOSE, which offline
+			// never arrives. Financial authority remains withdrawn via #stale.
+			if (this.#events.bounty) this.#scheduleRebuild();
 		} catch {
 			// Relay loading remains available when IndexedDB is unavailable.
 		}
