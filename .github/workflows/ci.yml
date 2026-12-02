@@ -157,7 +157,15 @@ jobs:
           wranglerVersion: 4.110.0
           command: pages deploy build --project-name=bounty-ninja --branch=main
 
-      - name: Validate production deployment
+      - name: Validate deployment
+        env:
+          EXPECTED_RELEASE_SHA: ${{ github.sha }}
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: bun run source/scripts/smoke-deployment.ts "$DEPLOYMENT_URL"
+
+      - name: Verify custom domain (best effort)
+        id: custom-domain
+        continue-on-error: true
         env:
           EXPECTED_RELEASE_SHA: ${{ github.sha }}
         run: bun run source/scripts/smoke-deployment.ts "https://bounty.ninja"
