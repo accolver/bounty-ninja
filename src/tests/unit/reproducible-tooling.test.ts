@@ -33,7 +33,7 @@ describe('reproducible tooling', () => {
 		expect(workflow).toContain('sha256sum --check bounty-ninja-build.tar.gz.sha256');
 		expect(workflow).toContain('retention-days: 30');
 		expect(workflow).toContain('bun run check:headers');
-		expect(workflow).toContain('bunx playwright install --with-deps chromium');
+		expect(workflow).toContain('install --with-deps chromium firefox webkit');
 		expect(workflow).toContain('bun run test:e2e');
 		expect(workflow).toContain('environment: production');
 		expect(workflow).toContain('group: production-deploy');
