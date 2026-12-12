@@ -624,6 +624,55 @@ describe('parseBountyDetail', () => {
 		const detail = parseBountyDetail(bountyEvent, [], [], [], [], [])!;
 		expect(detail.submissionFee).toBe(0);
 	});
+
+	it('filters out invalid and cross-bounty events before deriving status', () => {
+		const otherTaskAddr = `37300:${PUBKEY_B}:other-bounty`;
+		const bountyEvent = mockEvent({
+			kind: 37300,
+			pubkey: PUBKEY_B,
+			tags: [
+				['d', 'bounty-isolated'],
+				['title', 'Isolated bounty'],
+				['reward', '5000']
+			]
+		});
+
+		// Invalid pledge + pledge for another bounty
+		const invalidPledge = mockEvent({ kind: 7302, tags: [] });
+		const crossBountyPledge = mockEvent({
+			kind: 7302,
+			pubkey: PUBKEY_C,
+			tags: [
+				['a', otherTaskAddr],
+				['amount', '5000'],
+				['cashu', 'token'],
+				['mint', VALID_MINT_URL]
+			]
+		});
+		// Retraction by creator, but targeting a different bounty
+		const crossBountyRetraction = mockEvent({
+			kind: RETRACTION_KIND,
+			pubkey: PUBKEY_B,
+			tags: [
+				['a', otherTaskAddr],
+				['type', 'bounty']
+			]
+		});
+
+		const detail = parseBountyDetail(
+			bountyEvent,
+			[invalidPledge, crossBountyPledge],
+			[],
+			[],
+			[],
+			[],
+			[crossBountyRetraction]
+		)!;
+
+		expect(detail.pledges).toEqual([]);
+		expect(detail.totalPledged).toBe(0);
+		expect(detail.status).toBe('draft');
+	});
 });
 
 describe('parseRetraction (integration)', () => {
@@ -693,5 +742,29 @@ describe('parseReputationEvent (integration)', () => {
 			tags: [['type', 'bounty_retraction']]
 		});
 		expect(parseReputationEvent(event)).toBeNull();
+	});
+
+	it('rejects reputation event failing tag validation (invalid hex or duplicate tags)', () => {
+		const badPubkey = mockEvent({
+			kind: REPUTATION_KIND,
+			tags: [
+				['p', 'not-hex'],
+				['a', VALID_TASK_ADDR],
+				['type', 'bounty_retraction'],
+				['e', EVENT_ID_1]
+			]
+		});
+		const duplicateP = mockEvent({
+			kind: REPUTATION_KIND,
+			tags: [
+				['p', PUBKEY_A],
+				['p', PUBKEY_C],
+				['a', VALID_TASK_ADDR],
+				['type', 'bounty_retraction'],
+				['e', EVENT_ID_1]
+			]
+		});
+		expect(parseReputationEvent(badPubkey)).toBeNull();
+		expect(parseReputationEvent(duplicateP)).toBeNull();
 	});
 });

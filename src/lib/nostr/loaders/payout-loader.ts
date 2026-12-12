@@ -18,7 +18,7 @@ export function createPayoutLoader(
 					.relay(url)
 					.subscription(filter)
 					.pipe(onlyEvents(), ingestEventsFrom('relay'))
-					.subscribe()
+					.subscribe({ error: () => {} })
 			);
 		} catch {
 			// Skip unreachable relays.

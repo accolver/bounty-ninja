@@ -331,5 +331,40 @@ describe('deriveBountyStatus', () => {
 			// Not passing hasConsensus — should default to false, so payouts = completed
 			expect(deriveBountyStatus(taskEvt, [], [], [payout], [], NOW)).toBe('completed');
 		});
+
+		it('ignores forged delete events and bounty retractions from non-creators', () => {
+			const creator = 'a'.repeat(64);
+			const attacker = 'e'.repeat(64);
+			const taskEvt = mockEvent({ kind: 37300, pubkey: creator, tags: [['d', 'test']] });
+			const forgedDelete = mockEvent({ kind: 5, pubkey: attacker });
+			const forgedRetraction = mockEvent({
+				kind: 7305,
+				pubkey: attacker,
+				tags: [
+					['a', `37300:${creator}:test`],
+					['type', 'bounty']
+				]
+			});
+			expect(
+				deriveBountyStatus(taskEvt, [], [], [], [forgedDelete], NOW, false, [forgedRetraction])
+			).toBe('draft');
+		});
+
+		it('transitions to completed when all pledgers have released even while hasConsensus is true', () => {
+			const pledgerA = '1'.repeat(64);
+			const pledgerB = '2'.repeat(64);
+			const taskEvt = mockEvent({ kind: 37300, tags: [['d', 'test']] });
+			const pledgeA = mockEvent({ kind: 7302, pubkey: pledgerA });
+			const pledgeB = mockEvent({ kind: 7302, pubkey: pledgerB });
+			const payoutA = mockEvent({ kind: 7304, pubkey: pledgerA });
+			const payoutB = mockEvent({ kind: 7304, pubkey: pledgerB });
+
+			expect(deriveBountyStatus(taskEvt, [pledgeA, pledgeB], [], [payoutA], [], NOW, true)).toBe(
+				'releasing'
+			);
+			expect(
+				deriveBountyStatus(taskEvt, [pledgeA, pledgeB], [], [payoutA, payoutB], [], NOW, true)
+			).toBe('completed');
+		});
 	});
 });

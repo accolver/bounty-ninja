@@ -17,12 +17,28 @@ import type { DecodedPledge, MintResult, SwapResult } from './types';
 import { DoubleSpendError } from './types';
 import { decodeToken, encodeToken, getProofsAmount } from './token';
 import { assertNut11Support, createP2PKLock } from './p2pk';
-import { getWallet } from './mint';
+import { getWallet, MintProofSpentError } from './mint';
 import { requestP2PKSignatures, type CashuPaymentSigner } from './payment-signer';
 import { assertPaymentWritesEnabled } from '$lib/utils/env';
 import type { MintAccess } from './mint-access';
 import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 import { assertProofClaimAuthorizationAvailable } from './proof-claim-policy';
+
+export interface EscrowMintResult extends MintResult {
+	keepProofs?: Proof[];
+}
+
+function isProofSpentError(err: unknown): boolean {
+	if (typeof MintProofSpentError === 'function' && err instanceof MintProofSpentError) {
+		return true;
+	}
+	if (err instanceof Error && err.name === 'MintProofSpentError') {
+		return true;
+	}
+	const message = err instanceof Error ? err.message : String(err);
+	const lower = message.toLowerCase();
+	return lower.includes('already spent') || lower.includes('token already spent');
+}
 
 function boundedProofs(proofs: Proof[]): boolean {
 	return (
@@ -49,7 +65,7 @@ export async function createPledgeToken(
 	paymentPubkey: string,
 	mintUrl?: string,
 	access?: MintAccess
-): Promise<MintResult> {
+): Promise<EscrowMintResult> {
 	assertPaymentWritesEnabled();
 	assertProofClaimAuthorizationAvailable();
 	if (proofs.length === 0) {
@@ -79,12 +95,21 @@ export async function createPledgeToken(
 			};
 		}
 
-		const { send } = await wallet.send(sendAmount, proofs, undefined, {
+		const { keep, send } = await wallet.send(sendAmount, proofs, undefined, {
 			send: {
 				type: 'p2pk',
 				options: p2pkOptions
 			}
 		});
+
+		if (keep.length > 0) {
+			return {
+				success: false,
+				proofs: send,
+				keepProofs: keep,
+				error: 'Unexpected change proofs returned; refusing to discard bearer change'
+			};
+		}
 
 		return { success: true, proofs: send };
 	} catch {
@@ -159,7 +184,7 @@ export async function releasePledgeToSolver(
 	paymentSigner: CashuPaymentSigner,
 	solverPaymentPubkey: string,
 	access?: MintAccess
-): Promise<MintResult> {
+): Promise<EscrowMintResult> {
 	assertPaymentWritesEnabled();
 	assertProofClaimAuthorizationAvailable();
 	if (pledge.proofs.length === 0) {
@@ -196,22 +221,26 @@ export async function releasePledgeToSolver(
 		}
 
 		// One atomic swap consumes the authorized pledge and creates solver-locked outputs.
-		const { send: solverProofs } = await wallet.send(swapAmount, signedProofs, undefined, {
+		const { keep, send: solverProofs } = await wallet.send(swapAmount, signedProofs, undefined, {
 			send: {
 				type: 'p2pk',
 				options: p2pkOptions
 			}
 		});
 
+		if (keep.length > 0) {
+			return {
+				success: false,
+				proofs: solverProofs,
+				keepProofs: keep,
+				error: 'Unexpected change proofs returned; refusing to discard bearer change'
+			};
+		}
+
 		return { success: true, proofs: solverProofs };
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-
 		// Detect double-spend from the mint
-		if (
-			message.toLowerCase().includes('already spent') ||
-			message.toLowerCase().includes('token already spent')
-		) {
+		if (isProofSpentError(err)) {
 			throw new DoubleSpendError('Pledge tokens already spent');
 		}
 
@@ -302,12 +331,7 @@ export async function reclaimPledge(
 			fees
 		};
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-
-		if (
-			message.toLowerCase().includes('already spent') ||
-			message.toLowerCase().includes('token already spent')
-		) {
+		if (isProofSpentError(err)) {
 			throw new DoubleSpendError('Pledge tokens already spent — cannot reclaim');
 		}
 

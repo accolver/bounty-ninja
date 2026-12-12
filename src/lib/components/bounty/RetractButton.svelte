@@ -3,6 +3,8 @@
 	import { retractionBlueprint, reputationBlueprint } from '$lib/bounty/blueprints';
 	import { accountState } from '$lib/nostr/account.svelte';
 	import { publishEvent } from '$lib/nostr/signer.svelte';
+	import { connectivity } from '$lib/stores/connectivity.svelte';
+	import { toastStore } from '$lib/stores/toast.svelte';
 	import XCircle from '@lucide/svelte/icons/x-circle';
 
 	const {
@@ -20,8 +22,17 @@
 	let reason = $state('');
 
 	async function handleRetract() {
+		if (publishing) return;
 		if (!confirming) {
 			confirming = true;
+			return;
+		}
+		if (!accountState.isAuthenticated || !accountState.pubkey) {
+			toastStore.error('Sign in to cancel this bounty');
+			return;
+		}
+		if (!connectivity.online) {
+			toastStore.error('Offline — cannot cancel bounty');
 			return;
 		}
 
@@ -30,16 +41,20 @@
 			const template = retractionBlueprint({
 				taskAddress: bountyAddress,
 				type: 'bounty',
-				creatorPubkey: accountState.pubkey!,
+				creatorPubkey: accountState.pubkey,
 				reason
 			});
 
-			const { event: signed } = await publishEvent(template);
+			const { event: signed, broadcast } = await publishEvent(template);
+			if (!broadcast.success) {
+				toastStore.error('Failed to broadcast bounty cancellation. Please try again.');
+				return;
+			}
 
 			// If solutions exist, publish reputation event
 			if (hasSolutions) {
 				const repTemplate = reputationBlueprint({
-					offenderPubkey: accountState.pubkey!,
+					offenderPubkey: accountState.pubkey,
 					taskAddress: bountyAddress,
 					type: 'bounty_retraction',
 					retractionEventId: signed.id,
@@ -49,8 +64,9 @@
 			}
 
 			confirming = false;
+			reason = '';
 		} catch (err) {
-			console.error('[RetractButton] Failed to retract:', err);
+			toastStore.error(err instanceof Error ? err.message : 'Failed to cancel bounty');
 		} finally {
 			publishing = false;
 		}
@@ -83,7 +99,7 @@
 			<Button
 				variant="destructive"
 				size="sm"
-				disabled={publishing}
+				disabled={publishing || !connectivity.online || !accountState.isAuthenticated}
 				onclick={handleRetract}
 				class="gap-1.5"
 			>

@@ -3,7 +3,7 @@
 	import { currencyStore } from '$lib/stores/currency.svelte';
 	import { onMount } from 'svelte';
 
-	const { amount }: { amount: number } = $props();
+	const { amount, interactive = true }: { amount: number; interactive?: boolean } = $props();
 
 	const formattedSats = $derived(new Intl.NumberFormat().format(amount));
 
@@ -26,15 +26,27 @@
 	});
 </script>
 
-<button
-	type="button"
-	onclick={() => currencyStore.toggle()}
-	class="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground transition-colors hover:text-foreground/80"
-	aria-label={ariaLabel}
-	title="Click to toggle between USD and sats"
->
-	<span>{displayText}</span>
-	{#if unitLabel}
-		<span class="text-xs font-normal">{unitLabel}</span>
-	{/if}
-</button>
+{#if interactive}
+	<button
+		type="button"
+		onclick={(e) => {
+			e.stopPropagation();
+			currencyStore.toggle();
+		}}
+		class="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground transition-colors hover:text-foreground/80"
+		aria-label={ariaLabel}
+		title="Click to toggle between USD and sats"
+	>
+		<span>{displayText}</span>
+		{#if unitLabel}
+			<span class="text-xs font-normal">{unitLabel}</span>
+		{/if}
+	</button>
+{:else}
+	<span class="inline-flex items-center gap-1 font-medium text-foreground" aria-label={ariaLabel}>
+		<span>{displayText}</span>
+		{#if unitLabel}
+			<span class="text-xs font-normal">{unitLabel}</span>
+		{/if}
+	</span>
+{/if}

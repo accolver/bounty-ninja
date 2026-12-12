@@ -22,6 +22,7 @@ const maliciousMarkdown = `
 <img src="data:image/svg+xml,<svg onload='window.__securityExecuted=true'/>" alt="data attack image">
 <a href="https://user:password@example.test/private">credential attack</a>
 <form action="https://example.test/steal"><input autofocus onfocus="window.__securityExecuted=true"></form>
+<div class="fixed inset-0 z-50 bg-background" id="spoof-overlay">overlay attempt</div>
 `;
 
 test.describe('Public event security boundaries', () => {
@@ -43,8 +44,10 @@ test.describe('Public event security boundaries', () => {
 		await page.goto(detailUrl(dTag));
 		await expect(page.getByRole('heading', { name: `Hermetic bounty ${dTag}` })).toBeVisible();
 		await page
-			.getByRole('heading', { name: /Profile:/ })
+			.getByRole('region', { name: 'Solutions', exact: true })
+			.getByRole('heading', { level: 3 })
 			.getByRole('button')
+			.first()
 			.click();
 		for (const region of [
 			page.getByRole('region', { name: 'Bounty description' }).getByLabel('Markdown content'),
@@ -66,6 +69,11 @@ test.describe('Public event security boundaries', () => {
 					'a[href^="javascript:"], a[href^="data:"], a[href*="password@"], img[src^="data:"]'
 				)
 			).toHaveCount(0);
+			await expect(region.locator('[class*="fixed"], #spoof-overlay')).toHaveCount(0);
+			await expect(region.getByAltText('broken attack image')).toHaveAttribute(
+				'referrerpolicy',
+				'no-referrer'
+			);
 			// Trigger any surviving image handlers, independently of network timing.
 			await region.getByAltText('broken attack image').dispatchEvent('error');
 			await region.getByText('entity attack', { exact: true }).click();
@@ -119,8 +127,10 @@ test.describe('Public event security boundaries', () => {
 			deliverableUrl: 'https://example.test/result'
 		});
 		await page
-			.getByRole('heading', { name: /Profile:/ })
+			.getByRole('region', { name: 'Solutions', exact: true })
+			.getByRole('heading', { level: 3 })
 			.getByRole('button')
+			.first()
 			.click();
 		const safe = page.getByRole('link', { name: 'Deliverable link (opens in new tab)' });
 		await expect(safe).toHaveCount(1);

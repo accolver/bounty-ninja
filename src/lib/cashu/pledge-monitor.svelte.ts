@@ -10,6 +10,7 @@
 import { decodeToken } from './token';
 import { getWallet } from './mint';
 import type { Pledge, Retraction } from '$lib/bounty/types';
+import { validatePledgeRetraction } from '$lib/bounty/retraction-validation';
 import { assertMintAccess, normalizeMintAccessUrl, type MintAccess } from './mint-access';
 import { hasCompleteProofStates } from './proof-states';
 import { AsyncWorkAbortedError, BoundedAsyncExecutor } from '$lib/utils/bounded-async';
@@ -31,10 +32,10 @@ function assertActive(signal?: AbortSignal): void {
 }
 
 /**
- * Check if a pledge's tokens have been spent at the mint.
+ * Check if any of a pledge's tokens have been spent at the mint.
  *
  * This is a direct mint query — more authoritative than the cached
- * token validator status. Returns true if ALL proofs are spent.
+ * token validator status. Returns true if ANY proof is spent.
  */
 async function areTokensSpent(
 	cashuToken: string,
@@ -62,19 +63,20 @@ async function areTokensSpent(
 				// cashu-ts 3.4.1 checkProofsStates has no per-call signal and internally
 				// chunks at 100. Submit one chunk at a time to stop between SDK requests.
 				// In-flight requests retain this slot until the mint transport deadline.
+				let anySpent = false;
 				for (let offset = 0; offset < tokenInfo.proofs.length; offset += 100) {
 					context.throwIfStale();
 					assertMintAccess(mint, options.access);
 					const batch = tokenInfo.proofs.slice(offset, offset + 100);
 					const states = await wallet.checkProofsStates(batch);
 					context.throwIfStale();
-					if (
-						!hasCompleteProofStates(states, batch.length) ||
-						!states.every((s) => s.state === 'SPENT')
-					)
-						return false;
+					if (!hasCompleteProofStates(states, batch.length)) return false;
+					if (states.some((s) => s.state === 'SPENT')) {
+						anySpent = true;
+						break;
+					}
 				}
-				return true;
+				return anySpent;
 			},
 			{ signal: options.signal }
 		);
@@ -104,11 +106,17 @@ export async function detectSpentUnretractedPledges(
 		retractions.length > SECURITY_LIMITS.maxFinancialClaims
 	)
 		return [];
+	const pledgesById = new Map(pledges.map((pledge) => [pledge.id, pledge]));
 	const retractedIds = new Set<string>();
 	for (const retraction of retractions) {
 		assertActive(options.signal);
-		if (retraction.type === 'pledge' && retraction.pledgeEventId) {
-			retractedIds.add(retraction.pledgeEventId);
+		if (retraction.type !== 'pledge' || !retraction.pledgeEventId) continue;
+		const targetPledge = pledgesById.get(retraction.pledgeEventId);
+		if (
+			targetPledge &&
+			validatePledgeRetraction(retraction, targetPledge, targetPledge.bountyAddress).valid
+		) {
+			retractedIds.add(targetPledge.id);
 		}
 	}
 

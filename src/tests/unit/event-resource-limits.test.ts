@@ -88,4 +88,67 @@ describe('validateEventResources', () => {
 			false
 		);
 	});
+
+	it('checks title and subject lengths independently to prevent empty-title bypass', () => {
+		const result = validateEventResources(
+			event({
+				tags: [
+					['d', 'bounty'],
+					['title', ''],
+					['subject', 'x'.repeat(201)],
+					['reward', '100'],
+					['client', 'bounty.ninja']
+				]
+			})
+		);
+		expect(result.valid).toBe(false);
+		expect(result.errors).toContain('Subject exceeds 200 characters');
+	});
+
+	it('restricts large cashu tag values to pledge, payout, and solution kinds only', () => {
+		const largeToken = 'x'.repeat(2_049);
+		// Allowed on pledge, payout, solution
+		for (const kind of [7302, 7304, 7301]) {
+			const res = validateEventResources(
+				event({
+					kind,
+					content: kind === 7301 ? 'solution' : '',
+					tags: [
+						['a', `37300:${'b'.repeat(64)}:bounty`],
+						['client', 'bounty.ninja'],
+						['cashu', largeToken]
+					]
+				})
+			);
+			expect(res.valid).toBe(true);
+		}
+		// Rejected on kind 0, bounty, vote, retraction, reputation
+		for (const kind of [0, 37300, 1018, 7305, 7306]) {
+			const tags =
+				kind === 0
+					? [['cashu', largeToken]]
+					: [
+							['client', 'bounty.ninja'],
+							['cashu', largeToken]
+						];
+			const res = validateEventResources(event({ kind, content: '', tags }));
+			expect(res.valid).toBe(false);
+		}
+	});
+
+	it('rejects duplicate a tags on non-bounty domain kinds', () => {
+		const res = validateEventResources(
+			event({
+				kind: 7302,
+				content: '',
+				tags: [
+					['a', `37300:${'b'.repeat(64)}:one`],
+					['a', `37300:${'b'.repeat(64)}:two`],
+					['client', 'bounty.ninja']
+				]
+			})
+		);
+		expect(res.valid).toBe(false);
+		expect(res.errors).toContain("Tag 'a' must not be repeated");
+	});
 });

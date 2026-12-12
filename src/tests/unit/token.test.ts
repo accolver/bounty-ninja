@@ -209,6 +209,20 @@ describe('decodeToken', () => {
 		const result = await decodeToken('cashuBnomemo');
 		expect(result!.memo).toBeUndefined();
 	});
+
+	it('rejects decoded tokens with empty mint or malformed proof fields', async () => {
+		for (const badToken of [
+			{ mint: '', proofs: [mockProof(10)] },
+			{ mint: null, proofs: [mockProof(10)] },
+			{ mint: MINT_URL, proofs: [null] },
+			{ mint: MINT_URL, proofs: [{ id: '', amount: 10, secret: 's', C: 'c' }] },
+			{ mint: MINT_URL, proofs: [{ id: 'k', amount: 10, secret: '', C: 'c' }] },
+			{ mint: MINT_URL, proofs: [{ id: 'k', amount: 10, secret: 's', C: '' }] }
+		]) {
+			mockGetDecodedToken.mockReturnValue(badToken as unknown as Token);
+			expect(await decodeToken('cashuBmalformed')).toBeNull();
+		}
+	});
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

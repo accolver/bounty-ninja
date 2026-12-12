@@ -94,14 +94,14 @@
 		</p>
 		<div class="flex flex-wrap gap-3">
 			<a
-				href="https://nostr.com"
+				href={config.links.nostr}
 				target="_blank"
 				rel="noopener noreferrer"
 				class="text-sm text-primary underline transition-colors hover:text-primary/80"
 				>nostr.com — Learn more</a
 			>
 			<a
-				href="https://nostr.how"
+				href={config.links.nostrGuide}
 				target="_blank"
 				rel="noopener noreferrer"
 				class="text-sm text-primary underline transition-colors hover:text-primary/80"
@@ -119,7 +119,8 @@
 		</p>
 		<p class="text-sm text-muted-foreground">
 			When you fund a bounty on {config.app.name}, the payment is converted into a pledge event with
-			Cashu tokens locked to your own Nostr key. {config.app.name} never takes custody of your funds.
+			Cashu tokens locked to your dedicated Cashu/Minibits payment key. {config.app.name} never takes
+			custody of your funds.
 		</p>
 		<p class="text-sm text-muted-foreground">
 			After solvers submit work and a winner is selected, each pledger releases their own portion
@@ -127,7 +128,7 @@
 			escrow wallet.
 		</p>
 		<a
-			href="https://cashu.space"
+			href={config.links.cashu}
 			target="_blank"
 			rel="noopener noreferrer"
 			class="text-sm text-primary underline transition-colors hover:text-primary/80"
@@ -147,14 +148,14 @@
 		<ol class="list-inside list-decimal space-y-1 text-sm text-muted-foreground">
 			<li>
 				Install a browser extension like <a
-					href="https://getalby.com"
+					href={config.links.extensions.alby}
 					target="_blank"
 					rel="noopener noreferrer"
 					class="text-primary underline transition-colors hover:text-primary/80">Alby</a
 				>
 				or
 				<a
-					href="https://github.com/nicehash/nos2x"
+					href={config.links.extensions.nos2x}
 					target="_blank"
 					rel="noopener noreferrer"
 					class="text-primary underline transition-colors hover:text-primary/80">nos2x</a
@@ -187,7 +188,7 @@
 			people.
 		</p>
 		<a
-			href="https://nostr.watch"
+			href={config.links.relayBrowser}
 			target="_blank"
 			rel="noopener noreferrer"
 			class="text-sm text-primary underline transition-colors hover:text-primary/80"
@@ -219,7 +220,7 @@
 			</li>
 		</ul>
 		<a
-			href="https://github.com/accolver/bounty-ninja"
+			href={config.links.github}
 			target="_blank"
 			rel="noopener noreferrer"
 			class="text-sm text-primary underline transition-colors hover:text-primary/80"
@@ -236,13 +237,13 @@
 				class="text-primary underline transition-colors hover:text-primary/80">SvelteKit</a
 			>,
 			<a
-				href="https://nostr.com"
+				href={config.links.nostr}
 				target="_blank"
 				rel="noopener noreferrer"
 				class="text-primary underline transition-colors hover:text-primary/80">Nostr</a
 			>, and
 			<a
-				href="https://cashu.space"
+				href={config.links.cashu}
 				target="_blank"
 				rel="noopener noreferrer"
 				class="text-primary underline transition-colors hover:text-primary/80">Cashu</a

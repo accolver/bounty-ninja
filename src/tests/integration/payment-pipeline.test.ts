@@ -39,7 +39,8 @@ import { parsePledge, parsePayout } from '$lib/bounty/helpers';
 
 // ── Mock cashu modules ────────────────────────────────────────────────────
 
-vi.mock('$lib/cashu/mint', () => ({
+vi.mock('$lib/cashu/mint', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/mint')>()),
 	getWallet: vi.fn()
 }));
 
@@ -286,7 +287,7 @@ describe('Pledger-controlled escrow pipeline: pledge → release → payout', ()
 		const feeWallet = mockWallet({
 			getFeesForProofs: vi.fn(() => 2),
 			send: vi.fn(async (amount: number) => ({
-				keep: [mockProof(2, 'change')],
+				keep: [],
 				send: [mockProof(amount, `locked-${amount}`)]
 			}))
 		});

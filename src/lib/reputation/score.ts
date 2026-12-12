@@ -1,4 +1,5 @@
 import type { FinancialProjection } from '$lib/bounty/types';
+import { PROOF_CLAIM_POLICY_VERSION } from '$lib/cashu/proof-claim-policy';
 
 export type ReputationTier = 'new' | 'emerging' | 'established' | 'trusted' | 'flagged';
 
@@ -25,7 +26,8 @@ export type ReputationProjection = Pick<
 	| 'authorizedRetractions'
 	| 'validPayouts'
 	| 'releaseProgress'
->;
+> &
+	Partial<Pick<FinancialProjection, 'financialDataComplete' | 'policyVersion'>>;
 
 function creatorFromAddress(address: string): string | null {
 	const parts = address.split(':');
@@ -39,6 +41,13 @@ export function deriveReputation(
 ): ReputationScore {
 	const latestByBounty = new Map<string, ReputationProjection>();
 	for (const projection of projections) {
+		if (projection.financialDataComplete === false) continue;
+		if (
+			projection.policyVersion !== undefined &&
+			projection.policyVersion !== PROOF_CLAIM_POLICY_VERSION
+		) {
+			continue;
+		}
 		const existing = latestByBounty.get(projection.bountyAddress);
 		if (!existing || projection.projectedAt > existing.projectedAt) {
 			latestByBounty.set(projection.bountyAddress, projection);
@@ -64,11 +73,16 @@ export function deriveReputation(
 			}
 		}
 		for (const payout of projection.validPayouts) {
-			if (payout.pubkey === pubkey && payout.sourcePledgeId) {
-				releasedPledgeIds.add(payout.sourcePledgeId);
-				satsReleased += payout.amount;
+			const isSelfPayout = payout.pubkey === payout.solverPubkey;
+			if (!isSelfPayout) {
+				if (payout.pubkey === pubkey && payout.sourcePledgeId) {
+					if (!releasedPledgeIds.has(payout.sourcePledgeId)) {
+						releasedPledgeIds.add(payout.sourcePledgeId);
+						satsReleased += payout.amount;
+					}
+				}
+				if (payout.solverPubkey === pubkey) satsEarned += payout.amount;
 			}
-			if (payout.solverPubkey === pubkey) satsEarned += payout.amount;
 			if (
 				(payout.pubkey === pubkey || payout.solverPubkey === pubkey) &&
 				Number.isFinite(payout.createdAt)
@@ -77,18 +91,22 @@ export function deriveReputation(
 			}
 		}
 		if (projection.releaseProgress.complete) {
-			if (creatorFromAddress(projection.bountyAddress) === pubkey) bountiesCompleted++;
-			if (
-				projection.consensus.state === 'unique' &&
-				projection.consensus.winner.pubkey === pubkey
-			) {
-				solutionsAccepted++;
+			const creator = creatorFromAddress(projection.bountyAddress);
+			const solver =
+				projection.consensus.state === 'unique' ? projection.consensus.winner.pubkey : null;
+			const isSelfDealtBounty = creator !== null && solver !== null && creator === solver;
+			if (!isSelfDealtBounty) {
+				if (creator === pubkey) bountiesCompleted++;
+				if (solver === pubkey) solutionsAccepted++;
 			}
 		}
 		for (const retraction of projection.authorizedRetractions) {
 			if (retraction.pubkey !== pubkey) continue;
-			if (retraction.type === 'bounty') bountyRetractionIds.add(retraction.id);
-			else pledgeRetractionIds.add(retraction.id);
+			if (retraction.type === 'bounty') {
+				bountyRetractionIds.add(projection.bountyAddress);
+			} else {
+				pledgeRetractionIds.add(retraction.pledgeEventId ?? retraction.id);
+			}
 			if (Number.isFinite(retraction.createdAt)) {
 				recentActivityAt = Math.max(recentActivityAt ?? 0, retraction.createdAt);
 			}
@@ -102,14 +120,13 @@ export function deriveReputation(
 	const pledgeRetractions = pledgeRetractionIds.size;
 	const totalRetractions = bountyRetractions + pledgeRetractions;
 	const totalCompletions = bountiesCompleted + pledgesReleased + solutionsAccepted;
-	const totalInteractions = totalCompletions + totalRetractions;
 
 	let tier: ReputationTier = 'new';
 	if (totalRetractions > totalCompletions) tier = 'flagged';
-	else if (totalInteractions >= 25 && releaseRate > 0.95 && bountyRetractions === 0)
+	else if (totalCompletions >= 25 && releaseRate > 0.95 && bountyRetractions === 0)
 		tier = 'trusted';
-	else if (totalInteractions >= 10 && releaseRate > 0.9) tier = 'established';
-	else if (totalInteractions >= 3 && totalRetractions === 0) tier = 'emerging';
+	else if (totalCompletions >= 10 && releaseRate > 0.9) tier = 'established';
+	else if (totalCompletions >= 3 && totalRetractions === 0) tier = 'emerging';
 
 	return {
 		bountiesCompleted,

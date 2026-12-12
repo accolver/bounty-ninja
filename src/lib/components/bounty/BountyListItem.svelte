@@ -35,7 +35,7 @@
 		<p class="mt-1.5 flex items-center gap-1.5 text-sm text-muted-foreground">
 			{#if bounty.totalPledged > 0}
 				<span class="text-base font-semibold">
-					<SatAmount amount={bounty.totalPledged} />
+					<SatAmount amount={bounty.totalPledged} interactive={false} />
 				</span>
 				<span aria-hidden="true">&middot;</span>
 			{/if}

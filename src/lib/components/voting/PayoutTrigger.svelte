@@ -56,6 +56,24 @@
 		totalPledged > 0 ? Math.min(100, Math.round((totalReleased / totalPledged) * 100)) : 0
 	);
 
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
+	let lastScope = '';
+
+	$effect(() => () => {
+		clearTimeout(copyTimer);
+	});
+
+	$effect(() => {
+		const scope = `${accountState.pubkey ?? ''}|${bountyAddress}`;
+		if (scope !== lastScope) {
+			lastScope = scope;
+			operation = null;
+			selectedPledge = null;
+			payoutToken = '';
+			error = '';
+		}
+	});
+
 	$effect(() => {
 		const pubkey = accountState.pubkey;
 		const address = bountyAddress;
@@ -87,6 +105,7 @@
 	});
 
 	async function begin(pledge: Pledge) {
+		if (busy) return;
 		try {
 			assertProofClaimAuthorizationAvailable();
 		} catch {
@@ -95,25 +114,38 @@
 			return;
 		}
 		if (!winningSolution?.paymentPubkey || !paymentWritesEnabled || !financialDataComplete) return;
+		busy = true;
 		selectedPledge = pledge;
 		error = '';
-		operation = await paymentJournal.create({
-			kind: 'release',
-			sourceEventIds: [pledge.id],
-			mintUrl: pledge.mintUrl,
-			amount: pledge.amount,
-			requiresWalletHandoff: false,
-			targetPaymentPubkey: winningSolution.paymentPubkey,
-			accountPubkey: accountState.pubkey ?? undefined
-		});
-		operation = await paymentJournal.transition(operation.id, 'awaiting-wallet');
+		try {
+			const created = await paymentJournal.create({
+				kind: 'release',
+				sourceEventIds: [pledge.id],
+				mintUrl: pledge.mintUrl,
+				amount: pledge.amount,
+				requiresWalletHandoff: false,
+				targetPaymentPubkey: winningSolution.paymentPubkey,
+				accountPubkey: accountState.pubkey ?? undefined
+			});
+			operation = await paymentJournal.transition(created.id, 'awaiting-wallet');
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : 'Failed to start release';
+			toastStore.error(error);
+		} finally {
+			busy = false;
+		}
 	}
 
 	async function copySourceToken() {
 		if (!PROOF_CLAIM_AUTHORIZATION_AVAILABLE || !selectedPledge) return;
-		await navigator.clipboard.writeText(selectedPledge.cashuToken);
-		sourceCopied = true;
-		setTimeout(() => (sourceCopied = false), 2000);
+		try {
+			await navigator.clipboard.writeText(selectedPledge.cashuToken);
+			sourceCopied = true;
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => (sourceCopied = false), 2000);
+		} catch {
+			toastStore.error('Could not copy source token to clipboard');
+		}
 	}
 
 	async function publishRecorded(record: PaymentOperationRecord) {
@@ -218,7 +250,7 @@
 					: 'Retry exact signed event'}</Button
 		>
 	</section>
-{:else if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE}
+{:else if !PROOF_CLAIM_AUTHORIZATION_AVAILABLE && (winningSolution || operation || payouts.length > 0)}
 	<div class="space-y-2 border-t border-border pt-4">
 		<p class="text-sm text-warning" role="status">{PROOF_CLAIM_UNAVAILABLE_MESSAGE}</p>
 		<p class="text-xs text-muted-foreground">
@@ -293,7 +325,7 @@
 				<Button
 					variant="outline"
 					onclick={() => begin(pledge)}
-					disabled={!paymentWritesEnabled || !financialDataComplete}
+					disabled={busy || !paymentWritesEnabled || !financialDataComplete}
 					>Release {pledge.amount.toLocaleString()} sats</Button
 				>
 			{/each}

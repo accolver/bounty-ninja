@@ -6,12 +6,14 @@
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import LoaderIcon from '@lucide/svelte/icons/loader';
 	import XIcon from '@lucide/svelte/icons/x';
-	import { searchStore } from '$lib/stores/search.svelte';
+	import { createSearchStore } from '$lib/stores/search.svelte';
 	import { searchDialog } from '$lib/stores/search-dialog.svelte';
 	import { bountyList } from '$lib/stores/bounties.svelte';
 	import { BOUNTY_KIND } from '$lib/bounty/kinds';
 	import { nip19 } from 'nostr-tools';
 	import SatAmount from '$lib/components/shared/SatAmount.svelte';
+
+	const dialogSearch = createSearchStore();
 
 	let query = $state('');
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -24,24 +26,31 @@
 	const trimmedQuery = $derived(query.trim());
 	const canSearch = $derived(trimmedQuery.length >= 2);
 
-	/** Filter to only active bounties and enrich with totalPledged from bounty list store */
+	/** Filter to only active bounties and enrich with totalPledged/status from bounty list store */
 	const activeResults = $derived.by(() => {
 		const now = Math.floor(Date.now() / 1000);
-		// Build a lookup of enriched totalPledged from the bounty list store
-		const pledgeLookup = new Map(
-			bountyList.items.map((t) => [`${t.pubkey}:${t.dTag}`, t.totalPledged])
-		);
+		// Build a lookup of enriched summaries from the bounty list store
+		const bountyLookup = new Map(bountyList.items.map((t) => [`${t.pubkey}:${t.dTag}`, t]));
 
-		return searchStore.results
+		return dialogSearch.results
+			.map((bounty) => {
+				const key = `${bounty.pubkey}:${bounty.dTag}`;
+				const projected = bountyLookup.get(key);
+				return projected
+					? { ...bounty, totalPledged: projected.totalPledged, status: projected.status }
+					: bounty;
+			})
 			.filter((bounty) => {
+				if (
+					bounty.status === 'cancelled' ||
+					bounty.status === 'completed' ||
+					bounty.status === 'expired'
+				) {
+					return false;
+				}
 				// Exclude expired bounties
 				if (bounty.deadline !== null && bounty.deadline <= now) return false;
 				return true;
-			})
-			.map((bounty) => {
-				const key = `${bounty.pubkey}:${bounty.dTag}`;
-				const enrichedPledged = pledgeLookup.get(key) ?? bounty.totalPledged;
-				return { ...bounty, totalPledged: enrichedPledged };
 			});
 	});
 
@@ -63,11 +72,11 @@
 	function handleInput() {
 		if (debounceTimer) clearTimeout(debounceTimer);
 		if (!canSearch) {
-			searchStore.clear();
+			dialogSearch.clear();
 			return;
 		}
 		debounceTimer = setTimeout(() => {
-			searchStore.search(query);
+			dialogSearch.search(query);
 		}, 250);
 	}
 
@@ -139,7 +148,7 @@
 		if (searchDialog.open) {
 			query = '';
 			selectedIndex = -1;
-			searchStore.clear();
+			dialogSearch.clear();
 			requestAnimationFrame(() => {
 				inputRef?.focus();
 			});
@@ -148,7 +157,16 @@
 				clearTimeout(debounceTimer);
 				debounceTimer = null;
 			}
+			dialogSearch.clear();
 		}
+	});
+
+	$effect(() => () => {
+		if (debounceTimer) {
+			clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		dialogSearch.destroy();
 	});
 
 	function handleGlobalKeydown(e: KeyboardEvent) {
@@ -222,11 +240,11 @@
 										<p class="py-6 text-center text-sm text-muted-foreground">
 											Type at least 2 characters to search
 										</p>
-									{:else if searchStore.error}
+									{:else if dialogSearch.error}
 										<p class="py-6 text-center text-sm text-destructive">
-											{searchStore.error}
+											{dialogSearch.error}
 										</p>
-									{:else if activeResults.length === 0 && searchStore.loading}
+									{:else if activeResults.length === 0 && dialogSearch.loading}
 										<div class="flex items-center justify-center py-6">
 											<LoaderIcon class="size-5 animate-spin text-muted-foreground" />
 										</div>
@@ -251,7 +269,7 @@
 															{result.title}
 														</span>
 														<span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-															<SatAmount amount={result.totalPledged} />
+															<SatAmount amount={result.totalPledged} interactive={false} />
 														</span>
 														<span class="shrink-0 text-xs text-muted-foreground">
 															{daysActive(result.createdAt)}

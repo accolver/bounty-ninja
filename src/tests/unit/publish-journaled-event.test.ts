@@ -83,4 +83,36 @@ describe('publishJournaledEvent', () => {
 		expect(seen[0].id).toBe(seen[1].id);
 		expect(seen[0].sig).toBe(seen[1].sig);
 	});
+
+	it('reloads the latest journal record before transitioning and holds published when wallet handoff is unconfirmed', async () => {
+		const stale = (await journal.get('pledge'))!;
+		await journal.transition('pledge', 'recovery-required', { failureClass: 'relay' });
+		const failing = vi.fn().mockResolvedValue({ success: false });
+		// Passing the stale event-signed snapshot must reload recovery-required and not throw an invalid transition
+		await expect(publishJournaledEvent(stale, journal, failing)).rejects.toThrow(
+			'No relay accepted'
+		);
+		expect((await journal.get('pledge'))?.status).toBe('recovery-required');
+
+		const handoffRecord = await journal.create(
+			{
+				kind: 'release',
+				sourceEventIds: ['source-1'],
+				mintUrl: 'https://mint.example',
+				amount: 21,
+				requiresWalletHandoff: true,
+				targetPaymentPubkey: `02${'d'.repeat(64)}`
+			},
+			'handoff-op',
+			{ recovery: { token: 'cashuBhandoff' } }
+		);
+		await journal.transition(handoffRecord.id, 'token-verified');
+		const signed = await journal.transition(handoffRecord.id, 'event-signed', {
+			signedEvent: signedPledge
+		});
+		const publish = vi.fn().mockResolvedValue({ success: true });
+		const published = await publishJournaledEvent(signed, journal, publish);
+		expect(published.status).toBe('published');
+		expect(published.relayAcknowledgedAt).toEqual(expect.any(Number));
+	});
 });

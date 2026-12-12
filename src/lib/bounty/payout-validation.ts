@@ -73,6 +73,10 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 		reasons.push('duplicate_source_payout');
 	}
 
+	const hasCheckedToken = Boolean(
+		token && token.status !== 'pending' && token.status !== 'unavailable'
+	);
+
 	try {
 		const payoutMint = payout.mintUrl ? normalizeMintUrl(payout.mintUrl) : null;
 		const sourceMint = sourcePledge ? normalizeMintUrl(sourcePledge.mintUrl) : null;
@@ -80,14 +84,16 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 		if (!payoutMint || !sourceMint || payoutMint !== sourceMint || sourceMint !== bountyMint) {
 			reasons.push('mint_mismatch');
 		}
-		if (token && token.normalizedMint !== payoutMint) reasons.push('token_mint_mismatch');
+		if (hasCheckedToken && token!.normalizedMint !== payoutMint) {
+			reasons.push('token_mint_mismatch');
+		}
 	} catch {
 		reasons.push('mint_mismatch');
 	}
 
 	if (!token) {
 		reasons.push('missing_token_verification');
-	} else {
+	} else if (hasCheckedToken) {
 		if (!token.issuanceAuthentic) reasons.push('token_issuance_unverified');
 		if (token.decodedAmount !== payout.amount) reasons.push('token_amount_mismatch');
 		if (context.winner?.paymentPubkey) {
@@ -102,8 +108,11 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 				reasons.push('token_target_mismatch');
 			}
 		}
-		if (
-			!context.globalProofSetComplete ||
+		if (token.proofIdentities.length === 0) {
+			reasons.push('missing_proofs');
+		} else if (!context.globalProofSetComplete) {
+			reasons.push('global_proof_set_incomplete');
+		} else if (
 			token.proofIdentities.some(
 				(identity) => context.globalProofOwners.get(identity) !== payout.id
 			)
@@ -118,6 +127,8 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 		) {
 			reasons.push('source_output_proof_overlap');
 		}
+	} else if (!context.globalProofSetComplete) {
+		reasons.push('global_proof_set_incomplete');
 	}
 
 	const unavailable =
@@ -125,8 +136,11 @@ export function validatePayout(payout: Payout, context: PayoutValidationContext)
 		token.status === 'pending' ||
 		token.status === 'unavailable' ||
 		token.validUntil === null ||
-		token.validUntil <= context.now;
-	const structuralReasons = reasons.filter((reason) => reason !== 'missing_token_verification');
+		token.validUntil <= context.now ||
+		!context.globalProofSetComplete;
+	const structuralReasons = reasons.filter(
+		(reason) => reason !== 'missing_token_verification' && reason !== 'global_proof_set_incomplete'
+	);
 	const status =
 		structuralReasons.length > 0 ? 'invalid' : unavailable ? 'unavailable' : token.status;
 

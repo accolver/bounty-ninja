@@ -72,12 +72,24 @@
 			.subscribe((event: NostrEvent | undefined) => {
 				if (event) {
 					try {
-						profile = JSON.parse(event.content);
+						const parsed: unknown = JSON.parse(event.content);
+						if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+							const record = parsed as Record<string, unknown>;
+							const sanitized: Record<string, string> = {};
+							for (const [key, value] of Object.entries(record)) {
+								if (typeof value === 'string') sanitized[key] = value;
+							}
+							profile = sanitized;
+						} else {
+							profile = null;
+						}
 					} catch {
 						profile = null;
 					}
 					// Only stop loading when we have actual data
 					loading = false;
+				} else {
+					profile = null;
 				}
 			});
 		subs.push(profileSub);
@@ -115,6 +127,7 @@
 		return () => {
 			clearTimeout(timer);
 			pageLoading.active = false;
+			pageLoading.showNavLogo(0);
 		};
 	});
 
@@ -216,6 +229,22 @@
 							</p>
 						</div>
 					{/if}
+					<div>
+						<p class="text-xs uppercase text-muted-foreground">Solutions submitted</p>
+						<p class="text-lg font-semibold text-foreground">{authoredSolutions.length}</p>
+					</div>
+					<div>
+						<p class="text-xs uppercase text-muted-foreground">Validated pledges</p>
+						<p class="text-lg font-semibold text-foreground">
+							{validatedPledges.length} · {validatedPledgeAmount.toLocaleString()} sats
+						</p>
+					</div>
+					<div>
+						<p class="text-xs uppercase text-muted-foreground">Valid releases</p>
+						<p class="text-lg font-semibold text-foreground">
+							{validReleases.length} · {validReleaseAmount.toLocaleString()} sats
+						</p>
+					</div>
 				</div>
 			</section>
 
@@ -260,28 +289,6 @@
 					</div>
 				</section>
 			{/if}
-
-			<section class="space-y-4 border-t border-border pt-5" aria-label="Projected activity">
-				<h2 class="text-lg font-semibold text-foreground">Activity</h2>
-				<div class="flex flex-wrap gap-x-8 gap-y-4">
-					<div>
-						<p class="text-xs uppercase text-muted-foreground">Solutions submitted</p>
-						<p class="text-lg font-semibold text-foreground">{authoredSolutions.length}</p>
-					</div>
-					<div>
-						<p class="text-xs uppercase text-muted-foreground">Validated pledges</p>
-						<p class="text-lg font-semibold text-foreground">
-							{validatedPledges.length} · {validatedPledgeAmount.toLocaleString()} sats
-						</p>
-					</div>
-					<div>
-						<p class="text-xs uppercase text-muted-foreground">Valid releases</p>
-						<p class="text-lg font-semibold text-foreground">
-							{validReleases.length} · {validReleaseAmount.toLocaleString()} sats
-						</p>
-					</div>
-				</div>
-			</section>
 
 			<!-- Bounties by this author -->
 			<section>

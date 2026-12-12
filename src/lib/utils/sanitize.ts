@@ -44,7 +44,7 @@ const SANITIZE_CONFIG: Config = {
 		'details',
 		'summary'
 	],
-	ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'id', 'target', 'rel', 'width', 'height'],
+	ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'target', 'rel', 'width', 'height'],
 	ALLOW_DATA_ATTR: false,
 	FORBID_TAGS: [
 		'script',
@@ -74,7 +74,6 @@ let hooksRegistered = false;
  */
 function ensureHooksRegistered(): void {
 	if (hooksRegistered) return;
-	hooksRegistered = true;
 
 	if (typeof window !== 'undefined') {
 		DOMPurify.addHook('afterSanitizeAttributes', (node) => {
@@ -93,10 +92,20 @@ function ensureHooksRegistered(): void {
 
 			if (node.tagName === 'IMG') {
 				const safeUrl = safeEventUrl(node.getAttribute('src'), 'image');
-				if (safeUrl) node.setAttribute('src', safeUrl);
-				else node.removeAttribute('src');
+				if (safeUrl) {
+					node.setAttribute('src', safeUrl);
+					node.setAttribute('referrerpolicy', 'no-referrer');
+					node.setAttribute('loading', 'lazy');
+					node.setAttribute('decoding', 'async');
+				} else {
+					node.removeAttribute('src');
+					node.removeAttribute('referrerpolicy');
+					node.removeAttribute('loading');
+					node.removeAttribute('decoding');
+				}
 			}
 		});
+		hooksRegistered = true;
 	}
 }
 

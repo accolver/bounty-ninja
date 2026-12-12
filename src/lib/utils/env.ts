@@ -16,9 +16,11 @@ function normalizeRelayList(
 	return [...new Set(normalized)];
 }
 
-function isLoopbackApp(): boolean {
+export function isLoopbackApp(): boolean {
 	if (typeof window === 'undefined') return false;
-	return ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+	return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(
+		window.location.hostname.toLowerCase()
+	);
 }
 
 /**
@@ -50,26 +52,21 @@ export function getDefaultRelays(): string[] {
 
 	// Fall back to env defaults
 	const raw = env.PUBLIC_DEFAULT_RELAYS ?? config.nostr.defaultRelays.join(',');
+	const relayOptions = { allowPrivate: allowLocalRelays, allowInsecureLocal: allowLocalRelays };
 	const relays = normalizeRelayList(
 		raw
 			.split(',')
 			.map((url) => url.trim())
 			.filter(Boolean),
-		{ allowPrivate: allowLocalRelays, allowInsecureLocal: allowLocalRelays }
+		relayOptions
 	);
 
 	// Include local dev relay if configured (e.g., ws://localhost:10547)
 	const local = env.PUBLIC_LOCAL_RELAY;
-	if (
-		local &&
-		!relays.includes(local) &&
-		!local.includes('localhost') &&
-		!local.includes('127.0.0.1')
-	) {
-		relays.push(local);
-	} else if (local && (local.includes('localhost') || local.includes('127.0.0.1'))) {
-		if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
-			relays.push(local);
+	if (local) {
+		const validated = isValidRelayUrl(local, relayOptions);
+		if (validated.valid && validated.normalized && !relays.includes(validated.normalized)) {
+			relays.push(validated.normalized);
 		}
 	}
 

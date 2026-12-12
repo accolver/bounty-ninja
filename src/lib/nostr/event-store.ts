@@ -15,26 +15,75 @@ export class BoundedEventStore extends EventStore {
 		this.remove$.subscribe((event) => this.ingestionBudget.release(event.id));
 	}
 
+	override getReplaceable(
+		kind: number,
+		pubkey: string,
+		identifier?: string
+	): NostrEvent | undefined {
+		if (kind === 0) {
+			const direct = super.getReplaceable(0, pubkey);
+			if (direct) return direct;
+			const profiles = this.getByFilters([{ kinds: [0], authors: [pubkey] }]);
+			if (profiles.length === 0) return undefined;
+			return profiles.reduce((best, candidate) =>
+				candidate.created_at > best.created_at ||
+				(candidate.created_at === best.created_at && candidate.id < best.id)
+					? candidate
+					: best
+			);
+		}
+		return super.getReplaceable(kind, pubkey, identifier);
+	}
+
 	override add(input: unknown, fromRelay?: string): NostrEvent | null {
 		const result = validateIncomingEvent(input);
 		if (!result.valid) return null;
 		const event = result.event;
 		const duplicate = this.getEvent(event.id);
 		if (duplicate) return duplicate;
+		const replaceTargets: NostrEvent[] = [];
 		// Check stale replaceable versions before reserving, but only AFTER signature
 		// validation (upstream's stale-version shortcut precedes its verifier).
 		if (!this.keepOldVersions && (event.kind === 0 || event.kind === 37300)) {
-			const existing = this.getReplaceable(
-				event.kind,
-				event.pubkey,
-				event.tags.find((tag) => tag[0] === 'd')?.[1]
-			);
-			if (existing && existing.created_at >= event.created_at) return existing;
+			if (event.kind === 0) {
+				// NIP-01: kind 0 is replaceable by (kind, pubkey) only; ignore any 'd' tags.
+				const existingProfiles = this.getByFilters([{ kinds: [0], authors: [event.pubkey] }]);
+				if (existingProfiles.length > 0) {
+					const best = existingProfiles.reduce((winner, candidate) =>
+						candidate.created_at > winner.created_at ||
+						(candidate.created_at === winner.created_at && candidate.id < winner.id)
+							? candidate
+							: winner
+					);
+					if (
+						best.created_at > event.created_at ||
+						(best.created_at === event.created_at && best.id <= event.id)
+					) {
+						return best;
+					}
+					replaceTargets.push(...existingProfiles);
+				}
+			} else {
+				const identifier = event.tags.find((tag) => tag[0] === 'd')?.[1];
+				const existing = super.getReplaceable(event.kind, event.pubkey, identifier);
+				if (existing) {
+					if (
+						existing.created_at > event.created_at ||
+						(existing.created_at === event.created_at && existing.id <= event.id)
+					) {
+						return existing;
+					}
+					if (existing.created_at === event.created_at && event.id < existing.id) {
+						replaceTargets.push(existing);
+					}
+				}
+			}
 		}
 		// Replacement also needs admission headroom. Preserve the old event if full;
 		// upstream emits insert before remove, so never borrow the old allocation.
 		if (!this.ingestionBudget.reserve(event.id, result.residentBytes)) return null;
 		try {
+			for (const target of replaceTargets) this.remove(target);
 			return super.add(event, fromRelay);
 		} catch {
 			return null;

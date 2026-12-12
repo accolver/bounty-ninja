@@ -4,15 +4,8 @@
  * ErrorBoundary.svelte is a Svelte component using <svelte:boundary> with
  * an error handler that:
  * - Normalizes errors (wraps non-Error values)
- * - Calls toastStore.error() with the error message
+ * - Sanitizes sensitive payloads before calling toastStore.error() or console.error()
  * - Forwards errors to an optional onError callback
- * - Logs to console.error
- *
- * Since rendering Svelte components requires a full Svelte test harness
- * (e.g. @testing-library/svelte), we verify:
- * 1. The module can be imported without errors
- * 2. The error handling logic pattern (toast + callback + logging) via
- *    the toast store which is the observable side effect
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -68,8 +61,6 @@ describe('ErrorBoundary error handling pattern', () => {
 	});
 
 	it('non-Error values are wrapped in Error objects (matching handleError pattern)', () => {
-		// This mirrors the error normalization in handleError:
-		// const err = error instanceof Error ? error : new Error(String(error));
 		const stringError: unknown = 'something went wrong';
 		const normalized = stringError instanceof Error ? stringError : new Error(String(stringError));
 
@@ -93,5 +84,15 @@ describe('ErrorBoundary error handling pattern', () => {
 		const undefVal: unknown = undefined;
 		const undefinedNormalized = undefVal instanceof Error ? undefVal : new Error(String(undefVal));
 		expect(undefinedNormalized.message).toBe('undefined');
+	});
+
+	it('sanitizes sensitive tokens and identifiers before displaying or logging errors', async () => {
+		const { sanitizeDiagnosticText } = await import('$lib/diagnostics');
+		const raw = 'Failed with cashuAeyJ0b2tlbiI6W119 at https://mint.example/secret';
+		const sanitized = sanitizeDiagnosticText(raw);
+		expect(sanitized).not.toContain('cashuA');
+		expect(sanitized).not.toContain('https://mint.example');
+		expect(sanitized).toContain('[cashu-redacted]');
+		expect(sanitized).toContain('[url-redacted]');
 	});
 });

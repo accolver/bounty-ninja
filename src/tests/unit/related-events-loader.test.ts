@@ -483,4 +483,12 @@ describe('financial wire coverage with applesauce-relay 5.1', () => {
 		socket.frame(['EOSE', socket.id]);
 		expect(updates.at(-1)?.ready).toBe(true);
 	});
+
+	it('normalizes equivalent relay URLs before deduplicating subscriptions', () => {
+		const current = load(['wss://one', 'WSS://ONE:443/']);
+		expect(TestSocket.instances).toHaveLength(1);
+		current.socket.frame(['EOSE', current.socket.id]);
+		expect(current.latest().ready).toBe(true);
+		expect(Object.keys(current.latest().relays)).toEqual(['wss://one']);
+	});
 });

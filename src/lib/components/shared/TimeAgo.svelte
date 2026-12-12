@@ -3,14 +3,21 @@
 
 	const { timestamp }: { timestamp: number } = $props();
 
-	const isoString = $derived(new Date(timestamp * 1000).toISOString());
+	const validDate = $derived.by(() => {
+		if (!Number.isFinite(timestamp)) return null;
+		const date = new Date(timestamp * 1000);
+		return Number.isNaN(date.getTime()) ? null : date;
+	});
+
+	const isoString = $derived(validDate ? validDate.toISOString() : undefined);
+	const titleText = $derived(validDate ? validDate.toLocaleString() : 'Unknown time');
 
 	// Tick counter incremented by the interval to force re-evaluation
 	let tick = $state(0);
 
 	const relativeText = $derived.by(() => {
 		void tick; // subscribe to tick changes
-		return formatRelativeTime(timestamp);
+		return validDate ? formatRelativeTime(timestamp) : 'Unknown time';
 	});
 
 	/** Choose an adaptive refresh interval based on event age */
@@ -22,6 +29,7 @@
 	}
 
 	$effect(() => {
+		if (!validDate) return;
 		const ms = getRefreshInterval(timestamp);
 		const id = setInterval(() => {
 			tick++;
@@ -30,10 +38,6 @@
 	});
 </script>
 
-<time
-	datetime={isoString}
-	title={new Date(timestamp * 1000).toLocaleString()}
-	class="text-xs text-muted-foreground"
->
+<time datetime={isoString} title={titleText} class="text-xs text-muted-foreground">
 	{relativeText}
 </time>

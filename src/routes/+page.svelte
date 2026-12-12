@@ -19,6 +19,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { flip } from 'svelte/animate';
 	import { browser } from '$app/environment';
+	import { replaceState } from '$app/navigation';
 	import type { BountySummary, BountyStatus } from '$lib/bounty/types';
 	import { config } from '$lib/config';
 	import { pageLoading } from '$lib/stores/page-loading.svelte';
@@ -32,16 +33,29 @@
 		: new URLSearchParams();
 
 	function parseInitialStatus(param: string | null): {
+		draft: boolean;
 		open: boolean;
 		inReview: boolean;
+		releasing: boolean;
 		completed: boolean;
 		expired: boolean;
 	} {
-		if (!param) return { open: true, inReview: true, completed: false, expired: false };
+		if (!param) {
+			return {
+				draft: true,
+				open: true,
+				inReview: true,
+				releasing: true,
+				completed: false,
+				expired: false
+			};
+		}
 		const parts = param.split(',').map((s) => s.trim());
 		return {
+			draft: parts.includes('draft'),
 			open: parts.includes('open'),
 			inReview: parts.includes('in_review'),
+			releasing: parts.includes('releasing') || parts.includes('consensus_reached'),
 			completed: parts.includes('completed'),
 			expired: parts.includes('expired')
 		};
@@ -68,19 +82,23 @@
 	const dataReady = $derived(!bountyList.loading || bountyList.items.length > 0);
 	const showOverlay = $derived(!hadDataAtMount && (!dataReady || !minTimeElapsed));
 
-	if (!hadDataAtMount) {
-		setTimeout(() => {
-			minTimeElapsed = true;
-		}, 1000);
-	}
-
 	// Sync overlay state to layout so footer can be hidden during loading
 	$effect(() => {
 		pageLoading.active = showOverlay;
 	});
 
-	onMount(() => () => {
-		pageLoading.active = false;
+	onMount(() => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		if (!hadDataAtMount) {
+			timer = setTimeout(() => {
+				minTimeElapsed = true;
+			}, 1000);
+		}
+		return () => {
+			if (timer) clearTimeout(timer);
+			pageLoading.active = false;
+			pageLoading.showNavLogo(0);
+		};
 	});
 
 	// Animations only play after a user-initiated filter/sort change,
@@ -93,19 +111,27 @@
 	);
 
 	// Status filter — initialized from URL or defaults
+	let showDraft = $state(initStatus.draft);
 	let showOpen = $state(initStatus.open);
 	let showInReview = $state(initStatus.inReview);
+	let showReleasing = $state(initStatus.releasing);
 	let showCompleted = $state(initStatus.completed);
 	let showExpired = $state(initStatus.expired);
 
 	const activeStatusCount = $derived(
-		[showOpen, showInReview, showCompleted, showExpired].filter(Boolean).length
+		[showDraft, showOpen, showInReview, showReleasing, showCompleted, showExpired].filter(Boolean)
+			.length
 	);
 
 	const statusFilters = $derived.by(() => {
 		const set = new Set<BountyStatus>();
+		if (showDraft) set.add('draft');
 		if (showOpen) set.add('open');
 		if (showInReview) set.add('in_review');
+		if (showReleasing) {
+			set.add('consensus_reached');
+			set.add('releasing');
+		}
 		if (showCompleted) set.add('completed');
 		if (showExpired) set.add('expired');
 		return set;
@@ -115,7 +141,17 @@
 	// not while relay data is still streaming in on initial load.
 	let effectRan = false;
 	$effect(() => {
-		void [selectedTag, sortBy, showOpen, showInReview, showCompleted, showExpired, minSats];
+		void [
+			selectedTag,
+			sortBy,
+			showDraft,
+			showOpen,
+			showInReview,
+			showReleasing,
+			showCompleted,
+			showExpired,
+			minSats
+		];
 		if (!effectRan) {
 			effectRan = true;
 			return;
@@ -128,15 +164,17 @@
 	let minSats = $state(initMin);
 
 	// --- Sync filter state → URL query params ---
-	const DEFAULT_STATUS = 'open,in_review';
+	const DEFAULT_STATUS = 'draft,open,in_review,consensus_reached,releasing';
 
 	$effect(() => {
 		if (!browser) return;
 		// Read all reactive state to track
 		const tag = selectedTag;
 		const sort = sortBy;
+		const draft = showDraft;
 		const open = showOpen;
 		const inReview = showInReview;
+		const releasing = showReleasing;
 		const completed = showCompleted;
 		const expired = showExpired;
 		const min = minSats;
@@ -148,8 +186,10 @@
 
 		// Build status string
 		const statusParts: string[] = [];
+		if (draft) statusParts.push('draft');
 		if (open) statusParts.push('open');
 		if (inReview) statusParts.push('in_review');
+		if (releasing) statusParts.push('consensus_reached', 'releasing');
 		if (completed) statusParts.push('completed');
 		if (expired) statusParts.push('expired');
 		const statusStr = statusParts.join(',');
@@ -161,7 +201,11 @@
 		const newUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
 
 		if (newUrl !== `${window.location.pathname}${window.location.search}`) {
-			history.replaceState(history.state, '', newUrl);
+			try {
+				replaceState(newUrl, {});
+			} catch {
+				// Ignore if SvelteKit router is not ready yet
+			}
 		}
 	});
 
@@ -201,7 +245,12 @@
 
 	const openBounties = $derived(
 		bountyList.items.filter(
-			(b) => b.status === 'draft' || b.status === 'open' || b.status === 'in_review'
+			(b) =>
+				b.status === 'draft' ||
+				b.status === 'open' ||
+				b.status === 'in_review' ||
+				b.status === 'consensus_reached' ||
+				b.status === 'releasing'
 		)
 	);
 
@@ -358,7 +407,7 @@
 									>
 										<ListFilter class="h-3.5 w-3.5" />
 										Status
-										{#if activeStatusCount < 4}
+										{#if activeStatusCount < 6}
 											<span
 												class="ml-0.5 rounded border border-primary px-1.5 py-0.5 text-[10px] font-medium text-primary bg-transparent"
 											>
@@ -371,9 +420,14 @@
 							<DropdownMenu.Content class="w-44">
 								<DropdownMenu.Label>Filter by status</DropdownMenu.Label>
 								<DropdownMenu.Separator />
+								<DropdownMenu.CheckboxItem bind:checked={showDraft}>Draft</DropdownMenu.CheckboxItem
+								>
 								<DropdownMenu.CheckboxItem bind:checked={showOpen}>Open</DropdownMenu.CheckboxItem>
 								<DropdownMenu.CheckboxItem bind:checked={showInReview}>
 									In Review
+								</DropdownMenu.CheckboxItem>
+								<DropdownMenu.CheckboxItem bind:checked={showReleasing}>
+									Releasing
 								</DropdownMenu.CheckboxItem>
 								<DropdownMenu.CheckboxItem bind:checked={showCompleted}>
 									Completed

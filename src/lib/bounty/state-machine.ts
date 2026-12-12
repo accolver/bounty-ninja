@@ -39,9 +39,10 @@ export function deriveBountyStatus(
 ): BountyStatus {
 	const currentTime = now ?? Math.floor(Date.now() / 1000);
 
-	// 1a. Cancelled — Kind 7305 bounty retraction exists
+	// 1a. Cancelled — creator-authored Kind 7305 bounty retraction exists
 	const hasBountyRetraction = retractions.some((e) => {
 		if (e.kind !== RETRACTION_KIND) return false;
+		if (e.pubkey !== bountyEvent.pubkey) return false;
 		const typeTag = e.tags.find((t) => t[0] === 'type');
 		return typeTag?.[1] === 'bounty';
 	});
@@ -49,29 +50,45 @@ export function deriveBountyStatus(
 		return 'cancelled';
 	}
 
-	// 1b. Cancelled — legacy Kind 5 delete events (fallback)
-	if (deleteEvents.length > 0) {
+	// 1b. Cancelled — creator-authored legacy Kind 5 delete events (fallback)
+	if (deleteEvents.some((e) => e.pubkey === bountyEvent.pubkey)) {
 		return 'cancelled';
 	}
 
-	// 2. Completed — payouts exist AND consensus not active (final state)
-	if (payouts.length > 0 && !hasConsensus) {
-		return 'completed';
+	// 2. Payout phase — completed when every pledge has been released, releasing otherwise.
+	// When no pledge events are supplied (legacy summary callers), fall back to !hasConsensus.
+	if (payouts.length > 0) {
+		let allPledgesReleased: boolean;
+		if (pledges.length > 0) {
+			const requiredByPubkey = new Map<string, number>();
+			for (const pledge of pledges) {
+				requiredByPubkey.set(pledge.pubkey, (requiredByPubkey.get(pledge.pubkey) ?? 0) + 1);
+			}
+			const releasedByPubkey = new Map<string, number>();
+			for (const payout of payouts) {
+				releasedByPubkey.set(payout.pubkey, (releasedByPubkey.get(payout.pubkey) ?? 0) + 1);
+			}
+			allPledgesReleased = true;
+			for (const [pubkey, required] of requiredByPubkey) {
+				if ((releasedByPubkey.get(pubkey) ?? 0) < required) {
+					allPledgesReleased = false;
+					break;
+				}
+			}
+		} else {
+			allPledgesReleased = !hasConsensus;
+		}
+		return allPledgesReleased ? 'completed' : 'releasing';
 	}
 
 	// 3. Expired — expiration tag is in the past AND no payouts
 	const expiration = getExpiration(bountyEvent);
-	if (expiration !== null && expiration <= currentTime && payouts.length === 0) {
+	if (expiration !== null && expiration <= currentTime) {
 		return 'expired';
 	}
 
-	// 4. Releasing — payouts exist AND consensus is active (not all pledgers released yet)
-	if (payouts.length > 0 && hasConsensus) {
-		return 'releasing';
-	}
-
-	// 5. Consensus reached — vote quorum met, no payouts yet
-	if (hasConsensus && payouts.length === 0) {
+	// 4. Consensus reached — vote quorum met, no payouts yet
+	if (hasConsensus) {
 		return 'consensus_reached';
 	}
 

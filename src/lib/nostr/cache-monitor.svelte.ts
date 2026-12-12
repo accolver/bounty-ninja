@@ -17,11 +17,11 @@ function getProtectedUserPubkey(): string | null {
  * Examples: "1.2 KB", "3.4 MB", "567 B"
  */
 function formatBytes(bytes: number): string {
-	if (bytes === 0) return '0 B';
+	if (!Number.isFinite(bytes) || bytes <= 0 || bytes < 1) return '0 B';
 
 	const units = ['B', 'KB', 'MB', 'GB'];
 	const k = 1024;
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
+	const i = Math.max(0, Math.floor(Math.log(bytes) / Math.log(k)));
 	const unitIndex = Math.min(i, units.length - 1);
 	const value = bytes / Math.pow(k, unitIndex);
 

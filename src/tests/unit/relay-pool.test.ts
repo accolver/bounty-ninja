@@ -36,3 +36,40 @@ describe('connectDefaultRelays', () => {
 		expect(relaySpy).toHaveBeenCalledTimes(3);
 	});
 });
+
+describe('FinancialRelayPool URL validation', () => {
+	it('rejects invalid, insecure public, credentialed, and query-bearing relay URLs', async () => {
+		const { pool } = await import('$lib/nostr/relay-pool');
+		for (const bad of [
+			'ws://relay.example.com',
+			'https://relay.example.com',
+			'wss://user:pass@relay.example.com',
+			'wss://relay.example.com?token=secret',
+			'not-a-url'
+		]) {
+			expect(() => pool.relay(bad)).toThrow();
+		}
+	});
+
+	it('gates localhost ws:// relays strictly on loopback host', async () => {
+		const { pool } = await import('$lib/nostr/relay-pool');
+		const originalLocation = window.location;
+
+		Object.defineProperty(window, 'location', {
+			value: { hostname: 'bounty.ninja' },
+			configurable: true
+		});
+		expect(() => pool.relay('ws://localhost:10547')).toThrow();
+
+		Object.defineProperty(window, 'location', {
+			value: { hostname: 'localhost' },
+			configurable: true
+		});
+		expect(() => pool.relay('ws://localhost:10547')).not.toThrow();
+
+		Object.defineProperty(window, 'location', {
+			value: originalLocation,
+			configurable: true
+		});
+	});
+});

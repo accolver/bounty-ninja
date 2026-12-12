@@ -14,6 +14,8 @@
 	let metadata = $state<ServiceWorkerUpdateMetadata | null>(null);
 	let checking = $state(false);
 	let activating = $state(false);
+	let inspectGeneration = 0;
+	let mounted = true;
 	let compatible = $derived(
 		waitingWorker !== null &&
 			metadata !== null &&
@@ -21,23 +23,30 @@
 	);
 
 	async function inspect(worker: ServiceWorker | null) {
+		const generation = ++inspectGeneration;
 		waitingWorker = worker;
 		metadata = null;
-		if (!worker) return;
+		if (!worker) {
+			checking = false;
+			return;
+		}
 		checking = true;
 		try {
 			const [nextMetadata, operations] = await Promise.all([
 				requestServiceWorkerUpdateMetadata(worker),
 				paymentJournal.listPending()
 			]);
-			if (waitingWorker !== worker) return;
+			if (!mounted || generation !== inspectGeneration || waitingWorker !== worker) return;
 			metadata = nextMetadata;
 			pendingOperations = operations;
 		} catch {
 			// A missing or malformed compatibility response must fail closed.
+			if (!mounted || generation !== inspectGeneration) return;
 			metadata = null;
 		} finally {
-			checking = false;
+			if (mounted && generation === inspectGeneration) {
+				checking = false;
+			}
 		}
 	}
 
@@ -48,6 +57,7 @@
 	}
 
 	onMount(() => {
+		mounted = true;
 		if (!('serviceWorker' in navigator)) return;
 		let registration: ServiceWorkerRegistration | undefined;
 		let reloading = false;
@@ -60,18 +70,23 @@
 		const handleUpdateFound = () => {
 			const installing = registration?.installing;
 			installing?.addEventListener('statechange', () => {
-				if (installing.state === 'installed') void inspect(registration?.waiting ?? null);
+				if (mounted && installing.state === 'installed') {
+					void inspect(registration?.waiting ?? null);
+				}
 			});
 		};
 
 		navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
 		void navigator.serviceWorker.ready.then((readyRegistration) => {
+			if (!mounted) return;
 			registration = readyRegistration;
 			registration.addEventListener('updatefound', handleUpdateFound);
 			void inspect(registration.waiting);
 		});
 
 		return () => {
+			mounted = false;
+			inspectGeneration++;
 			navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
 			registration?.removeEventListener('updatefound', handleUpdateFound);
 		};

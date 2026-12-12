@@ -15,8 +15,10 @@ import type {
 	BountyStatus,
 	FinancialProjection,
 	FinancialProjectionInput,
+	Payout,
 	Pledge,
-	Retraction
+	Retraction,
+	Solution
 } from './types';
 
 export const FINANCIAL_PROJECTION_POLICY_VERSION = PROOF_CLAIM_POLICY_VERSION;
@@ -30,8 +32,8 @@ function deriveProjectedStatus(
 	releasedCount: number,
 	releaseComplete: boolean
 ): BountyStatus {
-	if (cancelled) return 'cancelled';
 	if (releaseComplete) return 'completed';
+	if (cancelled) return 'cancelled';
 	if (validatedFunding === 0) return 'draft';
 	if (releasedCount > 0) return 'releasing';
 	if (input.bounty.deadline !== null && input.bounty.deadline <= input.now) return 'expired';
@@ -87,8 +89,15 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 			unavailablePledges.push(pledge);
 			continue;
 		}
+		if (verification.proofIdentities.length === 0) {
+			invalidPledges.push(pledge);
+			continue;
+		}
+		if (!input.globalProofSetComplete) {
+			unavailablePledges.push(pledge);
+			continue;
+		}
 		if (
-			!input.globalProofSetComplete ||
 			verification.proofIdentities.some(
 				(identity) => input.globalProofOwners.get(identity) !== pledge.id
 			)
@@ -104,22 +113,25 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 		for (const identity of verification.proofIdentities) proofOwners.set(identity, pledge.id);
 	}
 
-	const pledgesById = new Map(sameBountyPledges.map((pledge) => [pledge.id, pledge]));
-	const authorizedRetractions: Retraction[] = [];
-	const retractedPledgeIds = new Set<string>();
+	const pledgesById = new Map(validatedPledges.map((pledge) => [pledge.id, pledge]));
+	const authorizedBountyRetractions: Retraction[] = [];
+	const validPledgeRetractions: Retraction[] = [];
+	const earliestRetractionByPledgeId = new Map<string, Retraction>();
 	let cancelled = false;
 	for (const retraction of [...input.retractions].sort(compareEventOrder)) {
 		if (retraction.type === 'bounty') {
 			if (validateBountyRetraction(retraction, input.bounty).valid) {
-				authorizedRetractions.push(retraction);
+				authorizedBountyRetractions.push(retraction);
 				cancelled = true;
 			}
 			continue;
 		}
 		const pledge = retraction.pledgeEventId ? pledgesById.get(retraction.pledgeEventId) : undefined;
 		if (pledge && validatePledgeRetraction(retraction, pledge, bountyAddress).valid) {
-			authorizedRetractions.push(retraction);
-			retractedPledgeIds.add(pledge.id);
+			validPledgeRetractions.push(retraction);
+			if (!earliestRetractionByPledgeId.has(pledge.id)) {
+				earliestRetractionByPledgeId.set(pledge.id, retraction);
+			}
 		}
 	}
 
@@ -130,10 +142,20 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 	const votes = input.votes.filter(
 		(vote) => vote.bountyAddress === bountyAddress && solutionIds.has(vote.solutionId)
 	);
-	const unretractedPledges = validatedPledges.filter(
-		(pledge) => !retractedPledgeIds.has(pledge.id)
-	);
-	let activePledges = unretractedPledges.filter((pledge) => {
+	const sortedPayouts = [...input.payouts].sort(compareEventOrder);
+	const earliestPayoutByPledgeId = new Map<string, Payout>();
+	for (const payout of sortedPayouts) {
+		if (payout.sourcePledgeId && !earliestPayoutByPledgeId.has(payout.sourcePledgeId)) {
+			earliestPayoutByPledgeId.set(payout.sourcePledgeId, payout);
+		}
+	}
+	const candidatePledges = validatedPledges.filter((pledge) => {
+		const earliestRetraction = earliestRetractionByPledgeId.get(pledge.id);
+		if (!earliestRetraction) return true;
+		const earliestPayout = earliestPayoutByPledgeId.get(pledge.id);
+		return Boolean(earliestPayout && compareEventOrder(earliestPayout, earliestRetraction) < 0);
+	});
+	let activePledges = candidatePledges.filter((pledge) => {
 		const state = input.pledgeVerifications.get(pledge.id)?.proofState;
 		return state === 'unspent' || state === 'spent';
 	});
@@ -147,7 +169,7 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 				(votingPowerByPubkey.get(pledge.pubkey) ?? 0) + pledge.amount
 			);
 		}
-		const consensus = deriveConsensus(
+		const currentConsensus = deriveConsensus(
 			solutions,
 			votes,
 			votingPowerByPubkey,
@@ -155,16 +177,42 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 			input.relatedEventsComplete
 		);
 		const activePledgesById = new Map(currentPledges.map((pledge) => [pledge.id, pledge]));
-		const validPayouts = [];
+		const validPayouts: Payout[] = [];
 		const payoutValidations = [];
 		const releasedPledgeIds = new Set<string>();
-		const winner = consensus.state === 'unique' ? consensus.winner : null;
-		for (const payout of [...input.payouts].sort(compareEventOrder)) {
+		const validPayoutByPledgeId = new Map<string, Payout>();
+		let lockedWinner: Solution | null = null;
+		let lockedConsensus: FinancialProjection['consensus'] | null = null;
+		for (const payout of sortedPayouts) {
+			let consensusAtPayout: FinancialProjection['consensus'] | null = null;
+			let winner: Solution | null;
+			if (lockedWinner) {
+				winner = lockedWinner;
+			} else {
+				consensusAtPayout = deriveConsensus(
+					solutions,
+					votes.filter((vote) => compareEventOrder(vote, payout) <= 0),
+					votingPowerByPubkey,
+					validatedFunding,
+					input.relatedEventsComplete
+				);
+				winner = consensusAtPayout.state === 'unique' ? consensusAtPayout.winner : null;
+			}
+			const sourceRetraction = payout.sourcePledgeId
+				? earliestRetractionByPledgeId.get(payout.sourcePledgeId)
+				: undefined;
+			const retractedBeforePayout = Boolean(
+				sourceRetraction && compareEventOrder(sourceRetraction, payout) <= 0
+			);
+			const activePledgesForPayout =
+				retractedBeforePayout && payout.sourcePledgeId
+					? new Map([...activePledgesById].filter(([id]) => id !== payout.sourcePledgeId))
+					: activePledgesById;
 			const validation = validatePayout(payout, {
 				bountyAddress,
 				bountyMint: input.bounty.mintUrl ?? '',
 				winner,
-				activePledgesById,
+				activePledgesById: activePledgesForPayout,
 				payoutTokenVerifications: input.payoutTokenVerifications,
 				pledgeVerifications: input.pledgeVerifications,
 				alreadyReleasedPledgeIds: releasedPledgeIds,
@@ -176,23 +224,39 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 			if (validation.status === 'valid' && validation.sourcePledgeId) {
 				validPayouts.push(payout);
 				releasedPledgeIds.add(validation.sourcePledgeId);
+				validPayoutByPledgeId.set(validation.sourcePledgeId, payout);
+				if (!lockedWinner && consensusAtPayout && consensusAtPayout.state === 'unique') {
+					lockedWinner = consensusAtPayout.winner;
+					lockedConsensus = consensusAtPayout;
+				}
 			}
 		}
 		return {
 			validatedFunding,
 			votingPowerByPubkey,
-			consensus,
+			consensus: lockedConsensus ?? currentConsensus,
 			validPayouts,
 			payoutValidations,
-			releasedPledgeIds
+			releasedPledgeIds,
+			validPayoutByPledgeId
 		};
 	};
 
 	let evaluated = evaluate(activePledges);
-	for (let pass = 0; pass <= unretractedPledges.length; pass++) {
+	for (let pass = 0; pass <= candidatePledges.length; pass++) {
 		const currentIds = new Set(activePledges.map((pledge) => pledge.id));
-		const nextPledges = unretractedPledges.filter((pledge) => {
+		const nextPledges = candidatePledges.filter((pledge) => {
 			const state = input.pledgeVerifications.get(pledge.id)?.proofState;
+			const earliestRetraction = earliestRetractionByPledgeId.get(pledge.id);
+			const validPayout = evaluated.validPayoutByPledgeId.get(pledge.id);
+			if (earliestRetraction) {
+				return Boolean(
+					state === 'spent' &&
+					currentIds.has(pledge.id) &&
+					validPayout &&
+					compareEventOrder(validPayout, earliestRetraction) < 0
+				);
+			}
 			return (
 				state === 'unspent' ||
 				(state === 'spent' &&
@@ -216,8 +280,18 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 		consensus,
 		validPayouts,
 		payoutValidations,
-		releasedPledgeIds
+		releasedPledgeIds,
+		validPayoutByPledgeId
 	} = evaluated;
+	const authorizedRetractions = [
+		...authorizedBountyRetractions,
+		...validPledgeRetractions.filter((retraction) => {
+			const releasedPayout = retraction.pledgeEventId
+				? validPayoutByPledgeId.get(retraction.pledgeEventId)
+				: undefined;
+			return !releasedPayout || compareEventOrder(retraction, releasedPayout) <= 0;
+		})
+	].sort(compareEventOrder);
 	const requiredPledgeIds = new Set(activePledges.map((pledge) => pledge.id));
 	const releasedAmount = validPayouts.reduce((sum, payout) => sum + payout.amount, 0);
 	const releaseComplete =

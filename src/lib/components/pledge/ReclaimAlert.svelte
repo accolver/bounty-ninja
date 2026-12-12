@@ -3,12 +3,30 @@
 	import { accountState } from '$lib/nostr/account.svelte';
 	import SatAmount from '$lib/components/shared/SatAmount.svelte';
 
-	const { detail }: { detail: BountyDetail } = $props();
+	const {
+		detail,
+		retractedPledgeIds = new Set<string>(),
+		releasedPledgeIds = new Set<string>()
+	}: {
+		detail: BountyDetail;
+		retractedPledgeIds?: ReadonlySet<string>;
+		releasedPledgeIds?: ReadonlySet<string>;
+	} = $props();
 	let dismissed = $state(false);
+
+	$effect(() => {
+		void detail.id;
+		dismissed = false;
+	});
 
 	const myPledges = $derived.by(() => {
 		if (!accountState.pubkey) return [];
-		return detail.pledges.filter((pledge: Pledge) => pledge.pubkey === accountState.pubkey);
+		return detail.pledges.filter(
+			(pledge: Pledge) =>
+				pledge.pubkey === accountState.pubkey &&
+				!retractedPledgeIds.has(pledge.id) &&
+				!releasedPledgeIds.has(pledge.id)
+		);
 	});
 	const myTotalPledged = $derived(
 		myPledges.reduce((sum: number, pledge: Pledge) => sum + pledge.amount, 0)

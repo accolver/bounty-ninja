@@ -12,6 +12,7 @@
 	import { btcPrice } from '$lib/services/btc-price.svelte';
 	import { getDefaultRelays, getDefaultMint } from '$lib/utils/env';
 	import { isValidRelayUrl } from '$lib/utils/relay-validation';
+	import { normalizePublicHttpsUrl } from '$lib/utils/network-policy';
 	import { pool } from '$lib/nostr/relay-pool';
 	import { onMount } from 'svelte';
 	import { createDiagnosticExport } from '$lib/diagnostics';
@@ -24,15 +25,32 @@
 
 	const SETTINGS_KEY = storageKey('settings');
 
-	/** Load settings from localStorage with safe fallback */
+	/** Load settings from localStorage with safe shape validation and fallback */
 	function loadSettings(): { relays: string[]; mint: string } {
+		const fallback = { relays: getDefaultRelays(), mint: getDefaultMint() };
 		try {
 			const raw = localStorage.getItem(SETTINGS_KEY);
-			if (raw) return JSON.parse(raw);
+			if (!raw) return fallback;
+			const parsed: unknown = JSON.parse(raw);
+			if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+				return fallback;
+			}
+			const record = parsed as Record<string, unknown>;
+			const relays = Array.isArray(record.relays)
+				? record.relays.filter(
+						(item): item is string => typeof item === 'string' && isValidRelayUrl(item).valid
+					)
+				: fallback.relays;
+			const normalizedMint =
+				typeof record.mint === 'string' ? normalizePublicHttpsUrl(record.mint) : null;
+			return {
+				relays: relays.length > 0 ? relays : fallback.relays,
+				mint: normalizedMint ?? fallback.mint
+			};
 		} catch {
 			/* ignore parse errors */
 		}
-		return { relays: getDefaultRelays(), mint: getDefaultMint() };
+		return fallback;
 	}
 
 	/** Persist settings to localStorage */
@@ -47,6 +65,7 @@
 	let settings = $state(loadSettings());
 	let newRelay = $state('');
 	let relayError = $state<string | null>(null);
+	let mintError = $state<string | null>(null);
 
 	let cacheLimits = $state(loadCacheLimits());
 	let clearingCache = $state(false);
@@ -122,11 +141,19 @@
 	}
 
 	function updateMint() {
+		const normalized = normalizePublicHttpsUrl(settings.mint);
+		if (!normalized) {
+			mintError = 'Mint URL must be a valid public https:// URL';
+			return;
+		}
+		mintError = null;
+		settings.mint = normalized;
 		saveSettings(settings);
 		toastStore.success('Preferred mint updated');
 	}
 
 	function resetMint() {
+		mintError = null;
 		settings.mint = getDefaultMint();
 		saveSettings(settings);
 		toastStore.success('Mint reset to default');
@@ -151,7 +178,7 @@
 		link.href = url;
 		link.download = `bounty-ninja-diagnostics-${Date.now()}.json`;
 		link.click();
-		URL.revokeObjectURL(url);
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
 		toastStore.success('Privacy-scrubbed diagnostics exported');
 	}
 </script>
@@ -227,8 +254,7 @@
 					<div class="border-t border-border pt-5 space-y-3">
 						<h2 class="text-lg font-semibold text-foreground">Cashu Mint</h2>
 						<p class="text-xs text-muted-foreground">
-							The mint handles Bitcoin payments for bounties. The default works great for most
-							users.
+							Payment verification currently uses the configured default mint ({getDefaultMint()}).
 						</p>
 						<label for="preferred-mint" class="sr-only">Preferred Cashu mint URL</label>
 						<Input
@@ -236,7 +262,14 @@
 							bind:value={settings.mint}
 							placeholder="https://mint.example.com"
 							onblur={updateMint}
+							aria-invalid={mintError !== null}
+							aria-describedby={mintError ? 'preferred-mint-error' : undefined}
 						/>
+						{#if mintError}
+							<p id="preferred-mint-error" class="text-xs text-destructive" role="alert">
+								{mintError}
+							</p>
+						{/if}
 						<div class="flex items-center justify-between">
 							<p class="truncate text-xs text-muted-foreground">Default: {getDefaultMint()}</p>
 							<Button variant="outline" size="sm" onclick={resetMint}>Reset</Button>
@@ -321,6 +354,7 @@
 					<button
 						type="button"
 						onclick={() => (showAdvancedCache = !showAdvancedCache)}
+						aria-expanded={showAdvancedCache}
 						class="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
 					>
 						<span

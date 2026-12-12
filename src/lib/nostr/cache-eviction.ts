@@ -42,16 +42,42 @@ export function scheduleEviction(
 	});
 }
 
-export function emergencyEviction(
+export async function emergencyEviction(
 	currentUserPubkey: string | null,
 	config: Partial<CacheEvictionConfig> = {}
 ): Promise<EvictionResult> {
+	const db = getDatabase();
+	if (!db) return { ageEvicted: 0, countEvicted: 0, remaining: 0, complete: true, scanned: 0 };
+
 	const ratio = Math.max(0, Math.min(1, config.emergencyEvictRatio ?? 0.5));
-	return runCacheUpkeep(currentUserPubkey, {
+	const overrides: Partial<CacheEvictionConfig> = {
 		...config,
 		maxEvents: Math.floor((config.maxEvents ?? PUBLIC_CACHE_LIMITS.maxEvents) * ratio),
 		maxBytes: Math.floor((config.maxBytes ?? PUBLIC_CACHE_LIMITS.maxBytes) * ratio)
-	});
+	};
+	const budget = getPublicCacheBudget(db);
+
+	let ageEvicted = 0;
+	let countEvicted = 0;
+	let scanned = 0;
+	let remaining = 0;
+	let complete = false;
+	let firstBatch = true;
+
+	while (getDatabase() === db) {
+		const result = await budget.maintain(currentUserPubkey, overrides, firstBatch);
+		firstBatch = false;
+		ageEvicted += result.ageEvicted;
+		countEvicted += result.countEvicted;
+		scanned += result.scanned;
+		remaining = result.remaining;
+		complete = result.complete;
+		if (complete) break;
+		if (result.scanned === 0 && result.ageEvicted === 0 && result.countEvicted === 0) break;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+
+	return { ageEvicted, countEvicted, remaining, complete, scanned };
 }
 
 export async function getCacheEventCount(): Promise<number> {

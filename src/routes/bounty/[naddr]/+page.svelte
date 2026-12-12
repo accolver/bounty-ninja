@@ -41,6 +41,7 @@
 		return () => {
 			clearTimeout(timer);
 			pageLoading.active = false;
+			pageLoading.showNavLogo(0);
 		};
 	});
 
@@ -106,11 +107,7 @@
 					</div>
 				{/if}
 				{#if store.projection}
-					<BountyDetailView
-						detail={store.bounty}
-						projection={store.projection}
-						retractions={store.retractions}
-					/>
+					<BountyDetailView detail={store.bounty} projection={store.projection} />
 				{/if}
 			{:else if !store.loading}
 				<div class="mx-auto max-w-5xl py-8 text-center space-y-3">

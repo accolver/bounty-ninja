@@ -511,4 +511,110 @@ describe('projectFinancialState — isolated future authorized-domain invariants
 		expect(projection.validPayouts).toEqual([first]);
 		expect(projection.payoutValidations[1].reasons).toContain('duplicate_source_payout');
 	});
+
+	it('keeps status completed even if the creator publishes a bounty retraction after release completion', () => {
+		const source = pledge('1', ALICE, 100, 1);
+		const candidate = solution('2', BOB);
+		const settlement = payout('3', source, candidate, 40);
+		const lateCancel = { ...retraction('5', CREATOR, 'bounty', null), createdAt: 60 };
+		const projection = projectFinancialState(
+			input({
+				pledges: [source],
+				pledgeVerifications: new Map([
+					[source.id, { ...verification(source, 'valid'), proofState: 'spent' }]
+				]),
+				solutions: [candidate],
+				votes: [vote('4', ALICE, candidate, 'approve', 30)],
+				payouts: [settlement],
+				payoutTokenVerifications: new Map([[settlement.id, payoutVerification(settlement)]]),
+				retractions: [lateCancel]
+			})
+		);
+		expect(projection.releaseProgress.complete).toBe(true);
+		expect(projection.status).toBe('completed');
+	});
+
+	it('does not count retractions for unverified pledges or let post-release retractions disqualify released pledges', () => {
+		const unverified = pledge('1', ALICE, 100, 1);
+		const unverifiedRetraction = retraction('2', ALICE, 'pledge', unverified.id);
+		const unverifiedProjection = projectFinancialState(
+			input({
+				pledges: [unverified],
+				pledgeVerifications: new Map([[unverified.id, verification(unverified, 'unavailable')]]),
+				retractions: [unverifiedRetraction]
+			})
+		);
+		expect(unverifiedProjection.authorizedRetractions).toEqual([]);
+
+		const source = pledge('3', ALICE, 100, 1);
+		const candidate = solution('4', BOB);
+		const settlement = payout('5', source, candidate, 40);
+		const latePledgeRetraction = {
+			...retraction('6', ALICE, 'pledge', source.id),
+			createdAt: 50
+		};
+		const postRelease = projectFinancialState(
+			input({
+				pledges: [source],
+				pledgeVerifications: new Map([
+					[source.id, { ...verification(source, 'valid'), proofState: 'spent' }]
+				]),
+				solutions: [candidate],
+				votes: [vote('7', ALICE, candidate, 'approve', 30)],
+				payouts: [settlement],
+				payoutTokenVerifications: new Map([[settlement.id, payoutVerification(settlement)]]),
+				retractions: [latePledgeRetraction]
+			})
+		);
+		expect(postRelease.status).toBe('completed');
+		expect(postRelease.validPayouts).toEqual([settlement]);
+		expect(postRelease.authorizedRetractions).toEqual([]);
+	});
+
+	it('prevents late vote flips after release from retroactively invalidating valid payouts', () => {
+		const source = pledge('1', ALICE, 100, 1);
+		const candidate = solution('2', BOB);
+		const settlement = payout('3', source, candidate, 40);
+		const projection = projectFinancialState(
+			input({
+				pledges: [source],
+				pledgeVerifications: new Map([
+					[source.id, { ...verification(source, 'valid'), proofState: 'spent' }]
+				]),
+				solutions: [candidate],
+				votes: [
+					vote('4', ALICE, candidate, 'approve', 30),
+					vote('5', ALICE, candidate, 'reject', 50)
+				],
+				payouts: [settlement],
+				payoutTokenVerifications: new Map([[settlement.id, payoutVerification(settlement)]])
+			})
+		);
+		expect(projection.status).toBe('completed');
+		expect(projection.validPayouts).toEqual([settlement]);
+		expect(projection.consensus.state).toBe('unique');
+	});
+
+	it('routes empty proofIdentities to invalidPledges and incomplete global proof sets to unavailablePledges', () => {
+		const emptyIdPledge = pledge('1', ALICE, 50, 1);
+		const validPledge = pledge('2', BOB, 60, 2);
+		const emptyProjection = projectFinancialState(
+			input({
+				pledges: [emptyIdPledge],
+				pledgeVerifications: new Map([[emptyIdPledge.id, verification(emptyIdPledge, 'valid', [])]])
+			})
+		);
+		expect(emptyProjection.invalidPledges).toEqual([emptyIdPledge]);
+		expect(emptyProjection.validatedPledges).toEqual([]);
+
+		const incompleteProjection = projectFinancialState(
+			input({
+				pledges: [validPledge],
+				pledgeVerifications: new Map([[validPledge.id, verification(validPledge, 'valid')]]),
+				globalProofSetComplete: false
+			})
+		);
+		expect(incompleteProjection.unavailablePledges).toEqual([validPledge]);
+		expect(incompleteProjection.invalidPledges).toEqual([]);
+	});
 });

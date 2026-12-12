@@ -293,6 +293,7 @@ class BountyListStore {
 			items.map((item) => item.projection)
 		);
 		this.#loading = false;
+		this.#error = null;
 		this.#scheduleFreshnessRefresh(items.map((item) => item.summary));
 		if (this.#loadingTimer) {
 			clearTimeout(this.#loadingTimer);
@@ -363,6 +364,7 @@ class BountyListStore {
 		this.#completeAddresses.clear();
 		this.#relaysStarted = false;
 		this.#stale = false;
+		this.#error = null;
 		if (typeof document !== 'undefined')
 			document.removeEventListener('visibilitychange', this.#onVisibility);
 		projectionRegistry.remove('home');

@@ -502,3 +502,165 @@ describe('validateEventTags — Unknown kinds', () => {
 		expect(result.errors).toHaveLength(0);
 	});
 });
+
+// ── Strict Tag Cardinality & Lowercase Hex ─────────────────────────────────
+
+describe('validateEventTags — cardinality & lowercase hex', () => {
+	const SECOND_A_TAG = `37300:${HEX_PUBKEY}:other-bounty`;
+	const SECOND_EVENT_ID = 'd'.repeat(64);
+	const SECOND_PUBKEY = 'e'.repeat(64);
+
+	it('rejects duplicate a tags on all non-bounty domain kinds', () => {
+		const events = [
+			makeEvent(7302, [
+				['a', VALID_A_TAG],
+				['a', SECOND_A_TAG],
+				['amount', '100'],
+				['cashu', 'token'],
+				['mint', VALID_MINT_URL]
+			]),
+			makeEvent(
+				7301,
+				[
+					['a', VALID_A_TAG],
+					['a', SECOND_A_TAG]
+				],
+				'solution'
+			),
+			makeEvent(1018, [
+				['a', VALID_A_TAG],
+				['a', SECOND_A_TAG],
+				['e', HEX_EVENT_ID],
+				['vote', 'approve']
+			]),
+			makeEvent(7304, [
+				['a', VALID_A_TAG],
+				['a', SECOND_A_TAG],
+				['e', HEX_EVENT_ID],
+				['p', HEX_PUBKEY]
+			]),
+			makeEvent(7305, [
+				['a', VALID_A_TAG],
+				['a', SECOND_A_TAG],
+				['type', 'bounty']
+			]),
+			makeEvent(7306, [
+				['a', VALID_A_TAG],
+				['a', SECOND_A_TAG],
+				['p', HEX_PUBKEY],
+				['e', HEX_EVENT_ID],
+				['type', 'bounty_retraction']
+			])
+		];
+
+		for (const event of events) {
+			const result = validateEventTags(event);
+			expect(result.valid).toBe(false);
+			expect(result.errors).toContain("Tag 'a' must not be repeated");
+		}
+	});
+
+	it('enforces e and p tag cardinality across votes, retractions, payouts, and reputations', () => {
+		// Vote with >1 e tag
+		expect(
+			validateEventTags(
+				makeEvent(1018, [
+					['a', VALID_A_TAG],
+					['e', HEX_EVENT_ID],
+					['e', SECOND_EVENT_ID],
+					['vote', 'approve']
+				])
+			).valid
+		).toBe(false);
+
+		// Pledge retraction with >1 e tag
+		expect(
+			validateEventTags(
+				makeEvent(7305, [
+					['a', VALID_A_TAG],
+					['type', 'pledge'],
+					['e', HEX_EVENT_ID],
+					['e', SECOND_EVENT_ID]
+				])
+			).valid
+		).toBe(false);
+
+		// Bounty retraction with any e tag
+		expect(
+			validateEventTags(
+				makeEvent(7305, [
+					['a', VALID_A_TAG],
+					['type', 'bounty'],
+					['e', HEX_EVENT_ID]
+				])
+			).valid
+		).toBe(false);
+
+		// Payout with >1 p tag
+		expect(
+			validateEventTags(
+				makeEvent(7304, [
+					['a', VALID_A_TAG],
+					['e', HEX_EVENT_ID],
+					['p', HEX_PUBKEY],
+					['p', SECOND_PUBKEY]
+				])
+			).valid
+		).toBe(false);
+
+		// Reputation with >1 e tag or >1 p tag
+		expect(
+			validateEventTags(
+				makeEvent(7306, [
+					['a', VALID_A_TAG],
+					['p', HEX_PUBKEY],
+					['e', HEX_EVENT_ID],
+					['e', SECOND_EVENT_ID],
+					['type', 'bounty_retraction']
+				])
+			).valid
+		).toBe(false);
+		expect(
+			validateEventTags(
+				makeEvent(7306, [
+					['a', VALID_A_TAG],
+					['p', HEX_PUBKEY],
+					['p', SECOND_PUBKEY],
+					['e', HEX_EVENT_ID],
+					['type', 'bounty_retraction']
+				])
+			).valid
+		).toBe(false);
+	});
+
+	it('rejects uppercase hex in a, e, and p tags', () => {
+		const upperHex = 'A'.repeat(64);
+		expect(
+			validateEventTags(
+				makeEvent(1018, [
+					['a', `37300:${upperHex}:my-bounty`],
+					['e', HEX_EVENT_ID],
+					['vote', 'approve']
+				])
+			).valid
+		).toBe(false);
+		expect(
+			validateEventTags(
+				makeEvent(1018, [
+					['a', VALID_A_TAG],
+					['e', upperHex],
+					['vote', 'approve']
+				])
+			).valid
+		).toBe(false);
+		expect(
+			validateEventTags(
+				makeEvent(7304, [
+					['a', VALID_A_TAG],
+					['e', HEX_EVENT_ID],
+					['p', upperHex]
+				])
+			).valid
+		).toBe(false);
+	});
+});

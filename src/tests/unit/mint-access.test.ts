@@ -24,6 +24,9 @@ describe('scoped mint contact policy', () => {
 		expect(() => assertMintAccess('https://mint.example/path')).toThrow(MintAccessDeniedError);
 		expect(normalizeMintAccessUrl('https://8.8.8.8')).toBe('https://8.8.8.8');
 		expect(normalizeMintAccessUrl('https://[2606:4700::1111]')).toBe('https://[2606:4700::1111]');
+		expect(normalizeMintAccessUrl('https://[2001:4860:4860::8888]')).toBe(
+			'https://[2001:4860:4860::8888]'
+		);
 	});
 
 	it('requires explicit true and a live, authentic, exact-mint capability', () => {
@@ -74,9 +77,14 @@ describe('scoped mint contact policy', () => {
 		'https://[fc00::1]',
 		'https://[fe80::1]',
 		'https://[::ffff:127.0.0.1]',
+		'https://[::ffff:0:127.0.0.1]',
+		'https://[::ffff:8.8.8.8]',
+		'https://[::1:0:0:1]',
 		'https://[64:ff9b::a00:1]',
 		'https://[2002:a00:1::]',
 		'https://[2001::1]',
+		'https://[2001:1ff::1]',
+		'https://[2001:db8::1]',
 		'https://mint.example\u0000',
 		'https://mint.example\n',
 		'not a URL'

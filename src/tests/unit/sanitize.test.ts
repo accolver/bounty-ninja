@@ -155,11 +155,24 @@ describe('sanitizeHtml', () => {
 			expect(result).toContain('Link</a>');
 		});
 
-		it('preserves images with src and alt', () => {
+		it('preserves images with src, alt, and privacy/performance attributes', () => {
 			const input = '<img src="https://example.com/img.png" alt="Screenshot">';
 			const result = sanitizeHtml(input);
 			expect(result).toContain('src="https://example.com/img.png"');
 			expect(result).toContain('alt="Screenshot"');
+			expect(result).toContain('referrerpolicy="no-referrer"');
+			expect(result).toContain('loading="lazy"');
+			expect(result).toContain('decoding="async"');
+		});
+
+		it('strips private-network URLs from links and images', () => {
+			const input =
+				'<a href="https://127.0.0.1/admin">Local</a><img src="https://192.168.1.1/pixel.png" alt="track">';
+			const result = sanitizeHtml(input);
+			expect(result).not.toContain('href=');
+			expect(result).not.toContain('src=');
+			expect(result).not.toContain('referrerpolicy=');
+			expect(result).toContain('Local</a>');
 		});
 
 		it('preserves unordered lists', () => {
@@ -213,11 +226,13 @@ describe('sanitizeHtml', () => {
 			expect(result).toContain('<summary>More info</summary>');
 		});
 
-		it('preserves class and id attributes', () => {
-			const input = '<p class="highlight" id="intro">Text</p>';
+		it('strips class and id attributes to prevent UI redressing and DOM clobbering', () => {
+			const input =
+				'<div class="fixed inset-0 z-50 bg-background" id="clobber"><p class="highlight" id="intro">Text</p></div>';
 			const result = sanitizeHtml(input);
-			expect(result).toContain('class="highlight"');
-			expect(result).toContain('id="intro"');
+			expect(result).not.toContain('class=');
+			expect(result).not.toContain('id=');
+			expect(result).toContain('<div><p>Text</p></div>');
 		});
 	});
 
@@ -237,6 +252,35 @@ describe('sanitizeHtml', () => {
 			const result = sanitizeHtml(input);
 			expect(result).toContain('href="https://ok.com/"');
 			expect(result).not.toContain('onclick');
+		});
+
+		it('registers hooks once window becomes available after an early non-browser call', async () => {
+			const { vi } = await import('vitest');
+			const originalWindow = globalThis.window;
+			vi.resetModules();
+
+			try {
+				vi.stubGlobal('window', undefined);
+				const freshModule = await import('$lib/utils/sanitize');
+				// Call while window is undefined (DOMPurify may return empty/noop without a window)
+				try {
+					freshModule.sanitizeHtml('<a href="https://example.com">Link</a>');
+				} catch {
+					/* ignore non-browser DOMPurify error if thrown */
+				}
+
+				vi.stubGlobal('window', originalWindow);
+				const result = freshModule.sanitizeHtml(
+					'<a href="https://example.com">Link</a><img src="https://example.com/a.png">'
+				);
+				expect(result).toContain('target="_blank"');
+				expect(result).toContain('rel="noopener noreferrer"');
+				expect(result).toContain('referrerpolicy="no-referrer"');
+				expect(result).toContain('loading="lazy"');
+				expect(result).toContain('decoding="async"');
+			} finally {
+				vi.unstubAllGlobals();
+			}
 		});
 	});
 });

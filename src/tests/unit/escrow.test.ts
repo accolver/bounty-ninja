@@ -24,7 +24,8 @@ vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
 
-vi.mock('$lib/cashu/mint', () => ({
+vi.mock('$lib/cashu/mint', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/mint')>()),
 	getWallet: vi.fn()
 }));
 
@@ -46,7 +47,7 @@ import {
 	reclaimPledge,
 	encodePayoutToken
 } from '$lib/cashu/escrow';
-import { getWallet } from '$lib/cashu/mint';
+import { getWallet, MintProofSpentError } from '$lib/cashu/mint';
 import { decodeToken, encodeToken, getProofsAmount } from '$lib/cashu/token';
 import { createP2PKLock } from '$lib/cashu/p2pk';
 
@@ -216,6 +217,21 @@ describe('createPledgeToken', () => {
 		await createPledgeToken([mockProof(100)], PLEDGER_PK);
 
 		expect(mockedGetWallet).toHaveBeenCalledWith(undefined, undefined);
+	});
+
+	it('fails closed without discarding unexpected keep change proofs', async () => {
+		const change = [mockProof(5, 'change')];
+		const locked = [mockProof(95, 'locked')];
+		const wallet = mockWallet({
+			send: vi.fn(async () => ({ keep: change, send: locked }))
+		});
+		mockedGetWallet.mockResolvedValue(wallet);
+
+		const result = await createPledgeToken([mockProof(100)], PLEDGER_PK, MINT_URL);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('Unexpected change proofs');
+		expect(result.keepProofs).toEqual(change);
+		expect(result.proofs).toEqual(locked);
 	});
 });
 
@@ -387,7 +403,7 @@ describe('releasePledgeToSolver', () => {
 		expect(result.error).toContain('Insufficient amount after swap fees');
 	});
 
-	it('throws DoubleSpendError when mint reports already spent', async () => {
+	it('throws DoubleSpendError when mint reports already spent or MintProofSpentError', async () => {
 		const wallet = mockWallet({
 			send: vi.fn(async () => {
 				throw new Error('Token already spent');
@@ -399,6 +415,35 @@ describe('releasePledgeToSolver', () => {
 		await expect(releasePledgeToSolver(pledge, mockPaymentSigner(), SOLVER_PK)).rejects.toThrow(
 			DoubleSpendError
 		);
+
+		const nut00Wallet = mockWallet({
+			send: vi.fn(async () => {
+				throw new MintProofSpentError();
+			})
+		});
+		mockedGetWallet.mockResolvedValue(nut00Wallet);
+		await expect(releasePledgeToSolver(pledge, mockPaymentSigner(), SOLVER_PK)).rejects.toThrow(
+			DoubleSpendError
+		);
+	});
+
+	it('fails closed without discarding unexpected keep change proofs on release', async () => {
+		const change = [mockProof(5, 'change')];
+		const locked = [mockProof(95, 'locked')];
+		const wallet = mockWallet({
+			send: vi.fn(async () => ({ keep: change, send: locked }))
+		});
+		mockedGetWallet.mockResolvedValue(wallet);
+
+		const result = await releasePledgeToSolver(
+			makeDecodedPledge(100),
+			mockPaymentSigner(),
+			SOLVER_PK
+		);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('Unexpected change proofs');
+		expect(result.keepProofs).toEqual(change);
+		expect(result.proofs).toEqual(locked);
 	});
 
 	it('returns failure for generic errors', async () => {
@@ -493,7 +538,7 @@ describe('reclaimPledge', () => {
 		expect(result.error).toContain('Insufficient amount after fees');
 	});
 
-	it('throws DoubleSpendError when mint reports already spent', async () => {
+	it('throws DoubleSpendError when mint reports already spent or MintProofSpentError', async () => {
 		const wallet = mockWallet({
 			send: vi.fn(async () => {
 				throw new Error('Token already spent');
@@ -502,6 +547,14 @@ describe('reclaimPledge', () => {
 		mockedGetWallet.mockResolvedValue(wallet);
 		const pledge = makeDecodedPledge(100);
 
+		await expect(reclaimPledge(pledge, mockPaymentSigner())).rejects.toThrow(DoubleSpendError);
+
+		const nut00Wallet = mockWallet({
+			send: vi.fn(async () => {
+				throw new MintProofSpentError();
+			})
+		});
+		mockedGetWallet.mockResolvedValue(nut00Wallet);
 		await expect(reclaimPledge(pledge, mockPaymentSigner())).rejects.toThrow(DoubleSpendError);
 	});
 

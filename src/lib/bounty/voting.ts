@@ -8,7 +8,7 @@ import { compareEventOrder } from './event-order';
  * Returns 0 for zero or negative amounts.
  */
 export function calculateVoteWeight(pledgeAmountSats: number): number {
-	return pledgeAmountSats > 0 ? pledgeAmountSats : 0;
+	return Number.isSafeInteger(pledgeAmountSats) && pledgeAmountSats > 0 ? pledgeAmountSats : 0;
 }
 
 /**
@@ -27,8 +27,8 @@ export function tallyVotes(
 	pledgesByPubkey: Map<string, number>,
 	totalPledgedSats: number
 ): VoteTally {
-	// Handle edge case: no total pledged
-	if (totalPledgedSats <= 0) {
+	// Handle edge case: invalid, NaN, non-integer, or non-positive total pledged
+	if (!Number.isSafeInteger(totalPledgedSats) || totalPledgedSats <= 0) {
 		return {
 			approveWeight: 0,
 			rejectWeight: 0,
@@ -40,7 +40,9 @@ export function tallyVotes(
 		};
 	}
 
-	const quorum = totalPledgedSats * getVoteQuorumFraction();
+	const quorumFraction = getVoteQuorumFraction();
+	const quorumThresholdPercent = Math.round(quorumFraction * 100);
+	const quorum = totalPledgedSats * quorumFraction;
 
 	// Deduplicate using the protocol's total event order.
 	const latestVoteByPubkey = new Map<string, Vote>();
@@ -51,8 +53,8 @@ export function tallyVotes(
 		}
 	}
 
-	let approveWeight = 0;
-	let rejectWeight = 0;
+	let approveWeightBig = 0n;
+	let rejectWeightBig = 0n;
 
 	for (const vote of latestVoteByPubkey.values()) {
 		// Non-pledger votes are ignored
@@ -63,26 +65,31 @@ export function tallyVotes(
 		if (weight === 0) continue;
 
 		if (vote.choice === 'approve') {
-			approveWeight += weight;
+			approveWeightBig += BigInt(weight);
 		} else {
-			rejectWeight += weight;
+			rejectWeightBig += BigInt(weight);
 		}
 	}
 
+	const approveWeight = Number(approveWeightBig);
+	const rejectWeight = Number(rejectWeightBig);
 	const totalVoteWeight = approveWeight + rejectWeight;
-	const quorumPercent = totalPledgedSats > 0 ? (totalVoteWeight / totalPledgedSats) * 100 : 0;
+	const quorumPercent = (totalVoteWeight / totalPledgedSats) * 100;
 
 	// Tie: both sides have equal weight and both are > 0.
 	// Ties favor rejection — a strict majority is required to approve.
 	// However, a tie is not a rejection either — it indicates no consensus.
-	const isTied = approveWeight === rejectWeight && approveWeight > 0;
+	const isTied = approveWeightBig === rejectWeightBig && approveWeightBig > 0n;
+	const requiredWeighted = BigInt(totalPledgedSats) * BigInt(quorumThresholdPercent);
+	const meetsApproveQuorum = approveWeightBig * 100n >= requiredWeighted;
+	const meetsRejectQuorum = rejectWeightBig * 100n >= requiredWeighted;
 
 	return {
 		approveWeight,
 		rejectWeight,
 		quorum,
-		isApproved: !isTied && approveWeight > rejectWeight && approveWeight >= quorum,
-		isRejected: !isTied && rejectWeight > approveWeight && rejectWeight >= quorum,
+		isApproved: !isTied && approveWeightBig > rejectWeightBig && meetsApproveQuorum,
+		isRejected: !isTied && rejectWeightBig > approveWeightBig && meetsRejectQuorum,
 		isTied,
 		quorumPercent
 	};

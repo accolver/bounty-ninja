@@ -285,9 +285,47 @@ describe('validatePayout — isolated future authorized structural policy', () =
 		);
 	});
 
-	it('fails closed until global payout ownership is complete', () => {
+	it('marks incomplete global payout ownership as unavailable rather than invalid', () => {
 		const result = validatePayout(payout, context({ globalProofSetComplete: false }));
-		expect(result.status).toBe('invalid');
-		expect(result.reasons).toContain('globally_replayed_proof');
+		expect(result.status).toBe('unavailable');
+		expect(result.reasons).toContain('global_proof_set_incomplete');
+	});
+
+	it('returns unavailable for pending or unavailable token records with unset fields and rejects empty proof identities', () => {
+		for (const status of ['pending', 'unavailable'] as const) {
+			const result = validatePayout(
+				payout,
+				context({
+					payoutTokenVerifications: new Map([
+						[
+							payout.id,
+							{
+								status,
+								policyVersion: PROOF_CLAIM_POLICY_VERSION,
+								checkedAt: NOW,
+								validUntil: null,
+								normalizedMint: null,
+								decodedAmount: null,
+								proofIdentities: [],
+								issuanceAuthentic: false,
+								proofState: 'unavailable',
+								p2pkTarget: null,
+								reasons: []
+							}
+						]
+					])
+				})
+			);
+			expect(result.status).toBe('unavailable');
+		}
+
+		const emptyIdentities = validatePayout(
+			payout,
+			context({
+				payoutTokenVerifications: new Map([[payout.id, { ...token, proofIdentities: [] }]])
+			})
+		);
+		expect(emptyIdentities.status).toBe('invalid');
+		expect(emptyIdentities.reasons).toContain('missing_proofs');
 	});
 });

@@ -198,4 +198,31 @@ describe('manual Minibits token verification', () => {
 			verifySourceProofsSpent('cashuBsource', tokenInfo.mint, wallet())
 		).resolves.toMatchObject({ spent: false, error: expect.stringContaining('Revert') });
 	});
+
+	it('rejects same-secret proof inflation even with distinct id, C, and denominations', async () => {
+		const originalProofs = tokenInfo.proofs;
+		tokenInfo.proofs = [
+			{ id: 'keyset-a', amount: 10, secret: 'shared-secret', C: 'point-a' },
+			{ id: 'keyset-b', amount: 11, secret: 'shared-secret', C: 'point-b' }
+		];
+		const provider = wallet([{ state: 'UNSPENT' }, { state: 'UNSPENT' }]);
+		try {
+			const result = await verifyManualP2PKToken(
+				'cashuBduplicate-secret',
+				{
+					mintUrl: tokenInfo.mint,
+					amount: 21,
+					paymentPubkey: `02${'a'.repeat(64)}`
+				},
+				provider
+			);
+			expect(result).toEqual({
+				valid: false,
+				error: 'Token contains duplicate proofs'
+			});
+			expect(provider).not.toHaveBeenCalled();
+		} finally {
+			tokenInfo.proofs = originalProofs;
+		}
+	});
 });

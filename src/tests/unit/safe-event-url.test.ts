@@ -20,9 +20,30 @@ describe('safeEventUrl', () => {
 		'http://example.com',
 		'//example.com/path',
 		'/relative',
-		'https://user:pass@example.com'
+		'https://user:pass@example.com',
+		'https://localhost/path',
+		'https://localhost./path',
+		'https://foo.localhost./path',
+		'https://printer.local./path',
+		'https://127.0.0.1/path',
+		'https://[::1]/path',
+		'https://[::ffff:127.0.0.1]/path',
+		'https://[::ffff:0:127.0.0.1]/path',
+		'https://192.168.1.1/path',
+		'https://169.254.169.254/latest/meta-data',
+		'https://10.0.0.1/path',
+		'https://100.64.0.1/path'
 	])('rejects unsafe URL %s', (value) => {
 		expect(safeEventUrl(value, 'external-link')).toBeNull();
+	});
+
+	it('accepts public HTTPS URLs including domains starting with fc/fd', () => {
+		expect(safeEventUrl('https://fc.example.com/avatar.png', 'image')).toBe(
+			'https://fc.example.com/avatar.png'
+		);
+		expect(safeEventUrl('https://[2606:4700:4700::1111]/', 'external-link')).toBe(
+			'https://[2606:4700:4700::1111]/'
+		);
 	});
 
 	it('rejects malformed, non-string, and oversized input', () => {

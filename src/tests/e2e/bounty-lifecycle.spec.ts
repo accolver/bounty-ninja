@@ -110,8 +110,10 @@ test.describe('Hermetic bounty lifecycle under claim policy 2', () => {
 				page.getByRole('status', { name: 'Pledge verification unavailable or stale' })
 			).toBeVisible();
 			await page
-				.getByRole('heading', { name: /Profile:/ })
+				.getByRole('region', { name: 'Solutions', exact: true })
+				.getByRole('heading', { level: 3 })
 				.getByRole('button')
+				.first()
 				.click();
 			await expect(page.getByText('0% approval', { exact: true })).toBeVisible();
 			await expectNoFinancialAuthority(page);

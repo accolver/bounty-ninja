@@ -48,9 +48,9 @@
 	</div>
 
 	<!-- Results -->
-	{#if projectedResults.length === 0 && (searchStore.loading || (searchStore.results.length > 0 && bountyList.loading))}
+	{#if projectedResults.length === 0 && (searchStore.loading || (searchStore.results.length > 0 && (bountyList.loading || bountyList.stale)))}
 		<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-			{#each Array(3) as _}
+			{#each Array(3) as _, i (i)}
 				<div class="h-40 animate-pulse py-4 border-b border-border"></div>
 			{/each}
 		</div>
@@ -58,7 +58,7 @@
 		<div class="rounded-lg border border-warning bg-warning/10 p-4 text-center" role="alert">
 			<p class="text-sm text-warning">{searchStore.error}</p>
 		</div>
-	{:else if filteredResults.length === 0 && !searchStore.loading}
+	{:else if filteredResults.length === 0 && !searchStore.loading && !(searchStore.results.length > 0 && (bountyList.loading || bountyList.stale))}
 		<EmptyState
 			message={`No bounties found for "${searchStore.query}". Try different keywords or check your spelling.`}
 		/>

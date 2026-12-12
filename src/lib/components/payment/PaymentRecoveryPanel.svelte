@@ -9,18 +9,24 @@
 	let operations = $state<PaymentOperationRecord[]>([]);
 	let exportedIds = $state<Set<string>>(new Set());
 	let acknowledgedIds = $state<Set<string>>(new Set());
+	let acknowledgingIds = $state<Set<string>>(new Set());
 	let retryingIds = $state<Set<string>>(new Set());
 	let loading = $state(true);
+	let refreshGeneration = 0;
 
 	async function refresh(accountPubkey = accountState.pubkey) {
+		const generation = ++refreshGeneration;
 		try {
-			operations = accountPubkey
+			const next = accountPubkey
 				? await paymentJournal.listPendingForAccount(accountPubkey)
 				: await paymentJournal.listPending();
+			if (generation !== refreshGeneration) return;
+			operations = next;
 		} catch {
+			if (generation !== refreshGeneration) return;
 			toastStore.error('Payment recovery data could not be loaded');
 		} finally {
-			loading = false;
+			if (generation === refreshGeneration) loading = false;
 		}
 	}
 
@@ -39,24 +45,42 @@
 		link.href = url;
 		link.download = `bounty-ninja-payment-recovery-${operation.id}.json`;
 		link.click();
-		URL.revokeObjectURL(url);
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
 		exportedIds = new Set([...exportedIds, operation.id]);
 		toastStore.success('Recovery file exported. Store it like cash.');
 	}
 
 	async function acknowledge(operation: PaymentOperationRecord) {
-		if (!exportedIds.has(operation.id) || !acknowledgedIds.has(operation.id)) return;
+		if (
+			acknowledgingIds.has(operation.id) ||
+			!exportedIds.has(operation.id) ||
+			!acknowledgedIds.has(operation.id)
+		) {
+			return;
+		}
+		acknowledgingIds = new Set([...acknowledgingIds, operation.id]);
 		try {
 			await paymentJournal.acknowledgeRecovery(operation.id);
 			await refresh();
 			toastStore.success('Recovery responsibility acknowledged');
 		} catch {
 			toastStore.error('Recovery acknowledgement could not be saved');
+		} finally {
+			const next = new Set(acknowledgingIds);
+			next.delete(operation.id);
+			acknowledgingIds = next;
 		}
 	}
 
 	async function retryExactEvent(operation: PaymentOperationRecord) {
-		if (!operation.signedEvent || operation.signedEvent.pubkey !== accountState.pubkey) return;
+		if (
+			!arePaymentWritesEnabled() ||
+			retryingIds.has(operation.id) ||
+			!operation.signedEvent ||
+			operation.signedEvent.pubkey !== accountState.pubkey
+		) {
+			return;
+		}
 		retryingIds = new Set([...retryingIds, operation.id]);
 		try {
 			await publishJournaledEvent(operation);
@@ -150,10 +174,12 @@
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={!exportedIds.has(operation.id) || !acknowledgedIds.has(operation.id)}
+							disabled={!exportedIds.has(operation.id) ||
+								!acknowledgedIds.has(operation.id) ||
+								acknowledgingIds.has(operation.id)}
 							onclick={() => acknowledge(operation)}
 						>
-							Acknowledge and hide
+							{acknowledgingIds.has(operation.id) ? 'Acknowledging...' : 'Acknowledge and hide'}
 						</Button>
 					</div>
 				</div>

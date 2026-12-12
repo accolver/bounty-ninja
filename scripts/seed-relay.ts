@@ -79,10 +79,10 @@ const EXPIRED_DEADLINE = NOW - 3 * DAY;
 
 // ─── Event Kind Constants ────────────────────────────────────────────────────
 const BOUNTY_KIND = 37300;
-const SOLUTION_KIND = 73001;
-const PLEDGE_KIND = 73002;
+const SOLUTION_KIND = 7301;
+const PLEDGE_KIND = 7302;
 const VOTE_KIND = 1018;
-const PAYOUT_KIND = 73004;
+const PAYOUT_KIND = 7304;
 const PROFILE_KIND = 0;
 const DELETE_KIND = 5;
 

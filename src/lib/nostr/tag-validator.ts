@@ -14,6 +14,9 @@ import { CLIENT_TAG } from '$lib/utils/constants';
 import { safeEventUrl } from '$lib/utils/safe-event-url';
 import { isCompressedPubkey, isXOnlyPubkey } from '$lib/cashu/p2pk';
 import { inspectEventShape } from './ingestion-budget';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+
+const CASHU_TOKEN_KINDS = new Set([PLEDGE_KIND, PAYOUT_KIND, SOLUTION_KIND]);
 
 const DOMAIN_KINDS = new Set([
 	BOUNTY_KIND,
@@ -94,7 +97,7 @@ function isPositiveInteger(value: string): boolean {
  * Check if a string is a valid 64-character hex string (pubkey/event id).
  */
 function isHex64(value: string): boolean {
-	return /^[0-9a-f]{64}$/i.test(value);
+	return /^[0-9a-f]{64}$/.test(value);
 }
 
 /**
@@ -156,11 +159,15 @@ function validateBountyTags(event: NostrEvent): string[] {
 function validatePledgeTags(event: NostrEvent): string[] {
 	const errors: string[] = validatePaymentTag(event, false);
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Pledge event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Pledge 'a' tag has invalid format: ${aTag}`);
+	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
 	}
 
 	const amount = getTagValue(event, 'amount');
@@ -191,11 +198,15 @@ function validatePledgeTags(event: NostrEvent): string[] {
 function validateSolutionTags(event: NostrEvent): string[] {
 	const errors: string[] = validatePaymentTag(event, false);
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Solution event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Solution 'a' tag has invalid format: ${aTag}`);
+	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
 	}
 
 	if (!event.content || event.content.trim().length === 0) {
@@ -216,18 +227,26 @@ function validateSolutionTags(event: NostrEvent): string[] {
 function validateVoteTags(event: NostrEvent): string[] {
 	const errors: string[] = [];
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Vote event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Vote 'a' tag has invalid format: ${aTag}`);
 	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
+	}
 
-	const eTag = getTagValue(event, 'e');
+	const eTags = event.tags.filter((tag) => tag[0] === 'e');
+	const eTag = eTags[0]?.[1];
 	if (!eTag) {
 		errors.push("Vote event missing required 'e' tag (solution event ID)");
 	} else if (!isHex64(eTag)) {
 		errors.push(`Vote 'e' tag must be a valid event ID (64-char hex), got: ${eTag}`);
+	}
+	if (eTags.length > 1) {
+		errors.push("Vote event must reference at most one 'e' tag");
 	}
 
 	const vote = getTagValue(event, 'vote');
@@ -247,11 +266,15 @@ function validatePayoutTags(event: NostrEvent): string[] {
 	const sourceBound = event.tags.some((tag) => tag[0] === 'e' && tag[3] === PAYOUT_SOURCE_MARKER);
 	const errors: string[] = validatePaymentTag(event, sourceBound);
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Payout event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Payout 'a' tag has invalid format: ${aTag}`);
+	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
 	}
 
 	const solutionTags = event.tags.filter(
@@ -267,11 +290,15 @@ function validatePayoutTags(event: NostrEvent): string[] {
 		errors.push('Payout event must reference exactly one solution');
 	}
 
-	const pTag = getTagValue(event, 'p');
+	const pTags = event.tags.filter((tag) => tag[0] === 'p');
+	const pTag = pTags[0]?.[1];
 	if (!pTag) {
 		errors.push("Payout event missing required 'p' tag (solver pubkey)");
 	} else if (!isHex64(pTag)) {
 		errors.push(`Payout 'p' tag must be a valid pubkey (64-char hex), got: ${pTag}`);
+	}
+	if (pTags.length > 1) {
+		errors.push("Payout event must reference exactly one 'p' tag");
 	}
 
 	const sourceTags = event.tags.filter((tag) => tag[0] === 'e' && tag[3] === PAYOUT_SOURCE_MARKER);
@@ -301,11 +328,15 @@ function validatePayoutTags(event: NostrEvent): string[] {
 function validateRetractionTags(event: NostrEvent): string[] {
 	const errors: string[] = [];
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Retraction event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Retraction 'a' tag has invalid format: ${aTag}`);
+	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
 	}
 
 	const type = getTagValue(event, 'type');
@@ -315,14 +346,20 @@ function validateRetractionTags(event: NostrEvent): string[] {
 		errors.push(`Retraction 'type' tag must be 'bounty' or 'pledge', got: ${type}`);
 	}
 
-	// Pledge retractions must reference the pledge event
+	const eTags = event.tags.filter((tag) => tag[0] === 'e');
+	// Pledge retractions must reference the pledge event; bounty retractions must have no 'e' tags
 	if (type === 'pledge') {
-		const eTag = getTagValue(event, 'e');
+		const eTag = eTags[0]?.[1];
 		if (!eTag) {
 			errors.push("Pledge retraction event missing required 'e' tag (pledge event ID)");
 		} else if (!isHex64(eTag)) {
 			errors.push(`Pledge retraction 'e' tag must be a valid event ID (64-char hex), got: ${eTag}`);
 		}
+		if (eTags.length > 1) {
+			errors.push("Pledge retraction event must reference at most one 'e' tag");
+		}
+	} else if (type === 'bounty' && eTags.length > 0) {
+		errors.push("Bounty retraction event must not include 'e' tags");
 	}
 
 	return errors;
@@ -334,18 +371,26 @@ function validateRetractionTags(event: NostrEvent): string[] {
 function validateReputationTags(event: NostrEvent): string[] {
 	const errors: string[] = [];
 
-	const pTag = getTagValue(event, 'p');
+	const pTags = event.tags.filter((tag) => tag[0] === 'p');
+	const pTag = pTags[0]?.[1];
 	if (!pTag) {
 		errors.push("Reputation event missing required 'p' tag (offender pubkey)");
 	} else if (!isHex64(pTag)) {
 		errors.push(`Reputation 'p' tag must be a valid pubkey (64-char hex), got: ${pTag}`);
 	}
+	if (pTags.length > 1) {
+		errors.push("Reputation event must reference exactly one 'p' tag");
+	}
 
-	const aTag = getTagValue(event, 'a');
+	const aTags = event.tags.filter((tag) => tag[0] === 'a');
+	const aTag = aTags[0]?.[1];
 	if (!aTag) {
 		errors.push("Reputation event missing required 'a' tag");
 	} else if (!isValidBountyAddress(aTag)) {
 		errors.push(`Reputation 'a' tag has invalid format: ${aTag}`);
+	}
+	if (aTags.length > 1) {
+		errors.push("Tag 'a' must not be repeated");
 	}
 
 	const type = getTagValue(event, 'type');
@@ -357,11 +402,15 @@ function validateReputationTags(event: NostrEvent): string[] {
 		);
 	}
 
-	const eTag = getTagValue(event, 'e');
+	const eTags = event.tags.filter((tag) => tag[0] === 'e');
+	const eTag = eTags[0]?.[1];
 	if (!eTag) {
 		errors.push("Reputation event missing required 'e' tag (retraction event ID)");
 	} else if (!isHex64(eTag)) {
 		errors.push(`Reputation 'e' tag must be a valid event ID (64-char hex), got: ${eTag}`);
+	}
+	if (eTags.length > 1) {
+		errors.push("Reputation event must reference at most one 'e' tag");
 	}
 
 	return errors;
@@ -438,7 +487,10 @@ export function validateEventResources(input: unknown): TagValidationResult {
 		counts.set(name, (counts.get(name) ?? 0) + 1);
 		for (let index = 0; index < tag.length; index++) {
 			const value = tag[index] ?? '';
-			const limit = name === 'cashu' && index === 1 ? 262_144 : 2_048;
+			const limit =
+				name === 'cashu' && index === 1 && CASHU_TOKEN_KINDS.has(event.kind)
+					? SECURITY_LIMITS.maxTokenCharacters
+					: 2_048;
 			if (value.length > limit) errors.push(`Tag '${name}' value exceeds ${limit} characters`);
 		}
 	}
@@ -446,11 +498,16 @@ export function validateEventResources(input: unknown): TagValidationResult {
 	for (const name of SINGLETON_TAGS) {
 		if ((counts.get(name) ?? 0) > 1) errors.push(`Tag '${name}' must not be repeated`);
 	}
+	if (DOMAIN_KINDS.has(event.kind) && event.kind !== BOUNTY_KIND && (counts.get('a') ?? 0) > 1) {
+		errors.push("Tag 'a' must not be repeated");
+	}
 	if ((counts.get('cashu') ?? 0) > (event.kind === SOLUTION_KIND ? 16 : 1)) {
 		errors.push("Too many 'cashu' tags");
 	}
-	const title = getTagValue(event, 'title') ?? getTagValue(event, 'subject');
+	const title = getTagValue(event, 'title');
 	if (title && title.length > 200) errors.push('Title exceeds 200 characters');
+	const subject = getTagValue(event, 'subject');
+	if (subject && subject.length > 200) errors.push('Subject exceeds 200 characters');
 	const dTag = getTagValue(event, 'd');
 	if (dTag && dTag.length > 128) errors.push("Tag 'd' exceeds 128 characters");
 

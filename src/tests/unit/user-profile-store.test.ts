@@ -228,4 +228,67 @@ describe('UserProfileStore', () => {
 		expect(mockUnsub).toHaveBeenCalled();
 		expect(store.pubkey).toBe('pubkey2');
 	});
+
+	it('resets stale profile fields on load(), destroy(), and undefined emissions', () => {
+		const profileEvent = makeKind0Event({
+			name: 'alice',
+			display_name: 'Alice',
+			picture: 'https://example.com/a.jpg',
+			nip05: 'alice@example.com',
+			about: 'bio'
+		});
+		mockReplaceable$ = new BehaviorSubject<NostrEvent | undefined>(profileEvent);
+
+		const store = new UserProfileStoreModule.UserProfileStore();
+		store.load('pubkey1');
+		expect(store.name).toBe('alice');
+
+		// Switching to a pubkey with no profile clears previous fields
+		mockReplaceable$ = new BehaviorSubject<NostrEvent | undefined>(undefined);
+		store.load('pubkey2');
+		expect(store.name).toBeNull();
+		expect(store.displayName).toBeNull();
+		expect(store.picture).toBeNull();
+		expect(store.nip05).toBeNull();
+		expect(store.about).toBeNull();
+		expect(store.error).toBeNull();
+
+		// Emit profile then destroy — fields reset
+		mockReplaceable$.next(profileEvent);
+		expect(store.name).toBe('alice');
+		store.destroy();
+		expect(store.name).toBeNull();
+		expect(store.displayName).toBeNull();
+		expect(store.error).toBeNull();
+	});
+
+	it('clears error on valid Kind 0 after malformed JSON and validates JSON shape', () => {
+		const badEvent: NostrEvent = {
+			id: 'bad-shape',
+			pubkey: 'abc123',
+			created_at: Math.floor(Date.now() / 1000),
+			kind: 0,
+			content: '["not","an","object"]',
+			tags: [],
+			sig: 'sig123'
+		};
+		mockReplaceable$ = new BehaviorSubject<NostrEvent | undefined>(badEvent);
+
+		const store = new UserProfileStoreModule.UserProfileStore();
+		store.load('abc123');
+		expect(store.error).toBe('Invalid profile metadata: malformed JSON');
+		expect(store.name).toBeNull();
+
+		// Non-string fields are ignored and error clears on valid object
+		mockReplaceable$.next({
+			...badEvent,
+			id: 'good-event',
+			content: JSON.stringify({ name: 'bob', display_name: 123, picture: null, about: 'hi' })
+		});
+		expect(store.error).toBeNull();
+		expect(store.name).toBe('bob');
+		expect(store.displayName).toBeNull();
+		expect(store.picture).toBeNull();
+		expect(store.about).toBe('hi');
+	});
 });

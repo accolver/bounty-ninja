@@ -42,18 +42,25 @@ export async function requestP2PKSignatures(
 	if (signer.protocol !== CASHU_PAYMENT_SIGNER_PROTOCOL) {
 		throw new PaymentSigningError('Unsupported Cashu payment signer protocol');
 	}
-	const sourceProofs = request.proofs.map((proof) => structuredClone(proof));
-	const signedProofs = await signer.signP2PKProofs({ ...request, proofs: sourceProofs });
+	const expectedProofs = request.proofs.map((proof) => structuredClone(proof));
+	const requestProofs = request.proofs.map((proof) => structuredClone(proof));
+	const signedProofs = await signer.signP2PKProofs({ ...request, proofs: requestProofs });
 
-	if (signedProofs.length !== sourceProofs.length) {
+	if (!Array.isArray(signedProofs)) {
+		throw new PaymentSigningError('Payment signer returned an invalid proof list');
+	}
+	if (signedProofs.length !== expectedProofs.length) {
 		throw new PaymentSigningError('Payment signer returned a different number of proofs');
 	}
 
-	for (let index = 0; index < sourceProofs.length; index++) {
-		if (!sameProof(sourceProofs[index], signedProofs[index])) {
+	for (let index = 0; index < expectedProofs.length; index++) {
+		const signed = signedProofs[index];
+		if (!signed || typeof signed !== 'object' || !sameProof(expectedProofs[index], signed)) {
 			throw new PaymentSigningError('Payment signer altered or reordered source proofs');
 		}
-		if (signedProofs[index].witness === undefined) {
+		const witness = signed.witness;
+		const hasWitness = typeof witness === 'string' ? witness.trim().length > 0 : witness != null;
+		if (!hasWitness) {
 			throw new PaymentSigningError('Payment signer returned a proof without a witness');
 		}
 	}

@@ -118,25 +118,31 @@
 		decodedToken = null;
 		decodeError = '';
 
-		decodeToken(trimmed).then((info) => {
-			// Guard: input changed while we were decoding — discard this result
-			if (tokenInput.trim() !== currentInput) return;
+		decodeToken(trimmed)
+			.then((info) => {
+				// Guard: input changed while we were decoding — discard this result
+				if (tokenInput.trim() !== currentInput) return;
 
-			if (!info) {
+				if (!info) {
+					decodedToken = null;
+					decodeError = 'Invalid Cashu token — could not decode';
+					return;
+				}
+
+				if (info.amount <= 0) {
+					decodedToken = null;
+					decodeError = 'Token has zero amount';
+					return;
+				}
+
+				decodedToken = info;
+				decodeError = '';
+			})
+			.catch(() => {
+				if (tokenInput.trim() !== currentInput) return;
 				decodedToken = null;
 				decodeError = 'Invalid Cashu token — could not decode';
-				return;
-			}
-
-			if (info.amount <= 0) {
-				decodedToken = null;
-				decodeError = 'Token has zero amount';
-				return;
-			}
-
-			decodedToken = info;
-			decodeError = '';
-		});
+			});
 	});
 
 	const effectiveMint = $derived(mintUrl || getDefaultMint());
@@ -144,6 +150,13 @@
 	const mintMismatch = $derived(
 		decodedToken !== null &&
 			decodedToken.mint.replace(/\/+$/, '') !== effectiveMint.replace(/\/+$/, '')
+	);
+
+	const amountMismatch = $derived(
+		decodedToken !== null &&
+			Number.isSafeInteger(amount) &&
+			(amount ?? 0) > 0 &&
+			decodedToken.amount !== amount
 	);
 
 	const paymentKeyValid = $derived.by(() => {
@@ -161,8 +174,10 @@
 			PROOF_CLAIM_AUTHORIZATION_AVAILABLE &&
 			financialDataComplete &&
 			isValidToken &&
+			decodedToken !== null &&
 			Number.isSafeInteger(amount) &&
 			(amount ?? 0) > 0 &&
+			decodedToken.amount === amount &&
 			paymentKeyValid &&
 			acknowledged &&
 			!submitting &&
@@ -439,7 +454,7 @@
 						spellcheck={false}
 						autocomplete="off"
 						aria-describedby="pledge-token-help pledge-token-error"
-						aria-invalid={tokenInput.trim().length > 0 && !isValidToken}
+						aria-invalid={tokenInput.trim().length > 0 && (!isValidToken || amountMismatch)}
 						class="font-mono text-xs border-border bg-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border px-3 py-2 shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
 					></textarea>
 					<p id="pledge-token-help" class="text-xs text-muted-foreground">
@@ -451,7 +466,9 @@
 						{decodeError ||
 							(mintMismatch && decodedToken
 								? `Token mint ${decodedToken.mint} does not match bounty mint ${effectiveMint}. Please use a token from the correct mint.`
-								: verificationError)}
+								: amountMismatch && decodedToken && amount !== undefined
+									? `Token amount (${decodedToken.amount.toLocaleString()} sats) does not match entered pledge amount (${amount.toLocaleString()} sats).`
+									: verificationError)}
 					</p>
 				</div>
 

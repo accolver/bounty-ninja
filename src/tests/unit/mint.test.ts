@@ -32,7 +32,8 @@ import {
 	clearWalletCache,
 	getWallet,
 	MAX_MINT_RESPONSE_BYTES,
-	MINT_REQUEST_TIMEOUT_MS
+	MINT_REQUEST_TIMEOUT_MS,
+	MintProofSpentError
 } from '$lib/cashu/mint';
 import { createMintAccess, MINT_ACCESS_TTL_MS, revokeMintAccess } from '$lib/cashu/mint-access';
 import {
@@ -355,5 +356,49 @@ describe('central wallet access', () => {
 		expect(mocks.load).toHaveBeenCalledTimes(2);
 		expect(warn).not.toHaveBeenCalled();
 		warn.mockRestore();
+	});
+
+	it('keeps coalesced initialization alive for Caller B when Caller A revokes its capability', async () => {
+		let finish!: () => void;
+		mocks.load.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				})
+		);
+		const url = 'https://coalesced.example';
+		const accessA = access(url);
+		const accessB = access(url);
+
+		const reqA = getWallet(url, accessA).catch((error) => error);
+		await vi.waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(1));
+		const reqB = getWallet(url, accessB);
+
+		revokeMintAccess(accessA);
+		finish();
+
+		expect(await reqA).toMatchObject({ name: 'MintAccessDeniedError' });
+		await expect(reqB).resolves.toBeDefined();
+		expect(mocks.load).toHaveBeenCalledTimes(1);
+	});
+
+	it('throws body-redacted MintProofSpentError on NUT-00 11001 already-spent error responses', async () => {
+		await getWallet();
+		const request = mocks.construct.mock.calls[0][1].customRequest as RequestFn;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({ code: 11001, detail: 'Token cashuBsecret already spent' }),
+						{ status: 400, headers: { 'content-type': 'application/json' } }
+					)
+			)
+		);
+		const err: unknown = await request({ endpoint: 'https://mint.example/v1/swap' }).catch(
+			(e) => e
+		);
+		expect(err).toBeInstanceOf(MintProofSpentError);
+		expect((err as Error).message).not.toContain('cashuBsecret');
 	});
 });

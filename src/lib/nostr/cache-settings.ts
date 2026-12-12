@@ -9,16 +9,28 @@ export interface CacheLimits {
 export const CACHE_LIMITS_KEY = storageKey('cache-limits');
 export const DEFAULT_CACHE_LIMITS: CacheLimits = { ...config.cache };
 
+const MIN_MAX_EVENTS = 1_000;
+const MAX_MAX_EVENTS = 100_000;
+const MIN_MAX_AGE_DAYS = 1;
+const MAX_MAX_AGE_DAYS = 365;
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+	if (!Number.isFinite(value)) return fallback;
+	return Math.max(min, Math.min(max, Math.round(value)));
+}
+
 export function loadCacheLimits(): CacheLimits {
 	try {
 		const parsed = JSON.parse(localStorage.getItem(CACHE_LIMITS_KEY) ?? '') as Partial<CacheLimits>;
 		if (
+			parsed &&
+			typeof parsed === 'object' &&
 			Number.isInteger(parsed.maxEvents) &&
-			parsed.maxEvents! >= 1_000 &&
-			parsed.maxEvents! <= 100_000 &&
+			parsed.maxEvents! >= MIN_MAX_EVENTS &&
+			parsed.maxEvents! <= MAX_MAX_EVENTS &&
 			Number.isInteger(parsed.maxAgeDays) &&
-			parsed.maxAgeDays! >= 1 &&
-			parsed.maxAgeDays! <= 365
+			parsed.maxAgeDays! >= MIN_MAX_AGE_DAYS &&
+			parsed.maxAgeDays! <= MAX_MAX_AGE_DAYS
 		) {
 			return { maxEvents: parsed.maxEvents!, maxAgeDays: parsed.maxAgeDays! };
 		}
@@ -29,7 +41,25 @@ export function loadCacheLimits(): CacheLimits {
 }
 
 export function saveCacheLimits(limits: CacheLimits): void {
-	localStorage.setItem(CACHE_LIMITS_KEY, JSON.stringify(limits));
+	const normalized: CacheLimits = {
+		maxEvents: clampInt(
+			limits.maxEvents,
+			MIN_MAX_EVENTS,
+			MAX_MAX_EVENTS,
+			DEFAULT_CACHE_LIMITS.maxEvents
+		),
+		maxAgeDays: clampInt(
+			limits.maxAgeDays,
+			MIN_MAX_AGE_DAYS,
+			MAX_MAX_AGE_DAYS,
+			DEFAULT_CACHE_LIMITS.maxAgeDays
+		)
+	};
+	try {
+		localStorage.setItem(CACHE_LIMITS_KEY, JSON.stringify(normalized));
+	} catch {
+		// localStorage may be unavailable or full
+	}
 }
 
 export function getSavedEvictionConfig(): Pick<CacheEvictionConfig, 'maxEvents' | 'maxAgeMs'> {

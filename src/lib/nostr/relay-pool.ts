@@ -1,12 +1,31 @@
 import { RelayPool } from 'applesauce-relay';
 import { getDefaultRelays } from '$lib/utils/env';
+import { isValidRelayUrl } from '$lib/utils/relay-validation';
 import { ingestEvent } from './event-ingestion';
 import type { NostrEvent } from 'nostr-tools';
 import { normalizeURL } from 'applesauce-core/helpers/url';
 import { FinancialRelay } from './financial-relay';
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function isLoopbackHost(): boolean {
+	return (
+		typeof window !== 'undefined' &&
+		typeof window.location?.hostname === 'string' &&
+		LOOPBACK_HOSTS.has(window.location.hostname)
+	);
+}
+
 class FinancialRelayPool extends RelayPool {
 	override relay(url: string): FinancialRelay {
+		const isLoopback = isLoopbackHost();
+		const validation = isValidRelayUrl(url, {
+			allowPrivate: isLoopback,
+			allowInsecureLocal: isLoopback
+		});
+		if (!validation.valid) {
+			throw new Error(validation.error ?? 'Invalid relay URL');
+		}
 		url = normalizeURL(url);
 		const existing = this.relays.get(url);
 		if (existing) return existing as FinancialRelay;

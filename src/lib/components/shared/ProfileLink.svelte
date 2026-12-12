@@ -36,18 +36,28 @@
 	let profile = $state<{ name?: string; display_name?: string } | null>(null);
 
 	$effect(() => {
+		const targetPubkey = pubkey;
+		profile = null;
 		let sub: Subscription | undefined;
 
-		sub = eventStore.replaceable(0, pubkey).subscribe((event: NostrEvent | undefined) => {
-			if (event?.content) {
-				try {
-					profile = JSON.parse(event.content) as {
-						name?: string;
-						display_name?: string;
-					};
-				} catch {
+		sub = eventStore.replaceable(0, targetPubkey).subscribe((event: NostrEvent | undefined) => {
+			if (!event?.content) {
+				profile = null;
+				return;
+			}
+			try {
+				const parsed: unknown = JSON.parse(event.content);
+				if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
 					profile = null;
+					return;
 				}
+				const record = parsed as Record<string, unknown>;
+				profile = {
+					name: typeof record.name === 'string' ? record.name : undefined,
+					display_name: typeof record.display_name === 'string' ? record.display_name : undefined
+				};
+			} catch {
+				profile = null;
 			}
 		});
 
@@ -58,16 +68,18 @@
 	const label = $derived(displayName ?? formatNpub(npub));
 </script>
 
-<a
-	href="/profile/{npub}"
-	class="inline-flex items-center gap-1.5 font-medium text-foreground hover:text-primary transition-colors hover:underline hover:cursor-pointer focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
-	aria-label="Profile: {label}"
->
-	{#if showAvatar}
-		<ProfileAvatar {pubkey} {size} />
-	{/if}
-	<span>{label}</span>
+<span class="inline-flex items-center gap-1.5">
+	<a
+		href="/profile/{npub}"
+		class="inline-flex items-center gap-1.5 font-medium text-foreground hover:text-primary transition-colors hover:underline hover:cursor-pointer focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+		aria-label="Profile: {label}"
+	>
+		{#if showAvatar}
+			<ProfileAvatar {pubkey} {size} />
+		{/if}
+		<span>{label}</span>
+	</a>
 	{#if showReputation}
 		<CredibilityBadge {pubkey} />
 	{/if}
-</a>
+</span>

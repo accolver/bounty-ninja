@@ -198,4 +198,29 @@ describe('validateAntiSpamFee — valid token', () => {
 		const result = await validateAntiSpamFee('cashuAtoken', 10);
 		expect(result.tokenInfo!.mint).toBe(MINT_URL);
 	});
+
+	it('rejects non-sat units and non-finite fee requirements', async () => {
+		mockGetDecodedToken.mockReturnValue({
+			mint: MINT_URL,
+			proofs: [mockProof(100)],
+			unit: 'usd'
+		} as Token);
+		expect(await validateAntiSpamFee('cashuAusd', 10)).toMatchObject({
+			valid: false,
+			error: expect.stringContaining('sat')
+		});
+
+		mockGetDecodedToken.mockReturnValue({
+			mint: MINT_URL,
+			proofs: [mockProof(100)]
+		} as Token);
+		expect(await validateAntiSpamFee('cashuAnounit', 10)).toMatchObject({
+			valid: false,
+			error: expect.stringContaining('sat')
+		});
+
+		expect((await validateAntiSpamFee('cashuAtoken', Number.NaN)).valid).toBe(false);
+		expect((await validateAntiSpamFee('cashuAtoken', Number.POSITIVE_INFINITY)).valid).toBe(false);
+		expect((await validateAntiSpamFee('cashuAtoken', Number.NEGATIVE_INFINITY)).valid).toBe(false);
+	});
 });

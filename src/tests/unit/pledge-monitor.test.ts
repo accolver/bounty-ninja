@@ -308,4 +308,31 @@ describe('detectSpentUnretractedPledges', () => {
 		const result = await detectSpentUnretractedPledges(pledges, []);
 		expect(result).toEqual([]);
 	});
+
+	it('detects partial spend when only some proofs in a pledge are spent', async () => {
+		vi.mocked(decodeToken).mockResolvedValue({
+			mint: MINT_URL,
+			amount: 1000,
+			proofs: [
+				{ id: 'k1', secret: 's1', C: 'c1', amount: 500 },
+				{ id: 'k2', secret: 's2', C: 'c2', amount: 500 }
+			]
+		});
+		mockWallet.checkProofsStates.mockResolvedValue([{ state: 'SPENT' }, { state: 'UNSPENT' }]);
+		const pledgeId = '1'.repeat(64);
+		expect(await detectSpentUnretractedPledges([makePledge(pledgeId)], [])).toEqual([pledgeId]);
+	});
+
+	it('ignores forged retractions with wrong author or wrong bounty address', async () => {
+		mockWallet.checkProofsStates.mockResolvedValue([{ state: 'SPENT' }]);
+		const pledgeId = '1'.repeat(64);
+		const wrongAuthor: Retraction = { ...makeRetraction(pledgeId), pubkey: PUBKEY_B };
+		const wrongBounty: Retraction = {
+			...makeRetraction(pledgeId),
+			taskAddress: `37300:${PUBKEY_B}:other-bounty`
+		};
+		expect(
+			await detectSpentUnretractedPledges([makePledge(pledgeId)], [wrongAuthor, wrongBounty])
+		).toEqual([pledgeId]);
+	});
 });

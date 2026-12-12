@@ -1,11 +1,15 @@
 <script lang="ts">
 	import type { BountyDetail, FinancialProjection } from '$lib/bounty/types';
 	import { BOUNTY_KIND } from '$lib/bounty/kinds';
+	import { nip19 } from 'nostr-tools';
 	import { accountState } from '$lib/nostr/account.svelte';
+	import { eventStore } from '$lib/nostr/event-store';
+	import { formatNpub } from '$lib/utils/format';
 	import BountyStatusBadge from './BountyStatusBadge.svelte';
 	import BountyTimer from './BountyTimer.svelte';
 	import SatAmount from '$lib/components/shared/SatAmount.svelte';
 	import TimeAgo from '$lib/components/shared/TimeAgo.svelte';
+	import ProfileAvatar from '$lib/components/auth/ProfileAvatar.svelte';
 	import ProfileLink from '$lib/components/shared/ProfileLink.svelte';
 	import MarkdownViewer from '$lib/components/shared/MarkdownViewer.svelte';
 	import Tooltip from '$lib/components/shared/Tooltip.svelte';
@@ -18,7 +22,6 @@
 	import VoteButton from '$lib/components/voting/VoteButton.svelte';
 	import VoteProgress from '$lib/components/voting/VoteProgress.svelte';
 	import RetractButton from '$lib/components/bounty/RetractButton.svelte';
-	import type { Retraction } from '$lib/bounty/types';
 	import CrownIcon from '@lucide/svelte/icons/crown';
 	import {
 		Accordion,
@@ -42,10 +45,42 @@
 	}: {
 		detail: BountyDetail;
 		projection: FinancialProjection;
-		retractions?: Retraction[];
 	} = $props();
 
 	const retractions = $derived(projection.authorizedRetractions);
+	const retractedPledgeIds = $derived(
+		new Set(
+			projection.authorizedRetractions
+				.filter((r) => r.type === 'pledge' && Boolean(r.pledgeEventId))
+				.map((r) => r.pledgeEventId!)
+		)
+	);
+	const releasedPledgeIds = $derived(projection.releaseProgress.releasedPledgeIds);
+
+	function getSolverLabel(pubkey: string): string {
+		const event = eventStore.getReplaceable(0, pubkey);
+		if (event?.content) {
+			try {
+				const parsed: unknown = JSON.parse(event.content);
+				if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+					const record = parsed as Record<string, unknown>;
+					if (typeof record.display_name === 'string' && record.display_name) {
+						return record.display_name;
+					}
+					if (typeof record.name === 'string' && record.name) {
+						return record.name;
+					}
+				}
+			} catch {
+				// Fall through to npub fallback
+			}
+		}
+		try {
+			return formatNpub(nip19.npubEncode(pubkey));
+		} catch {
+			return `${pubkey.slice(0, 8)}...`;
+		}
+	}
 
 	/** NIP-33 bounty address: kind:pubkey:d-tag */
 	const bountyAddress = $derived(`${BOUNTY_KIND}:${detail.pubkey}:${detail.dTag}`);
@@ -233,7 +268,7 @@
 	{/if}
 
 	<!-- Reclaim alert for expired bounties (prominent, persistent) -->
-	<ReclaimAlert {detail} />
+	<ReclaimAlert {detail} {retractedPledgeIds} {releasedPledgeIds} />
 
 	<!-- Description — full width -->
 	<section class="py-5" aria-label="Bounty description">
@@ -326,7 +361,10 @@
 												aria-label="Winning solution"
 											/>
 										{/if}
-										<ProfileLink pubkey={solution.pubkey} />
+										<ProfileAvatar pubkey={solution.pubkey} size="sm" />
+										<span class="truncate font-medium text-foreground">
+											{getSolverLabel(solution.pubkey)}
+										</span>
 										{#if votes.length > 0}
 											<span class="shrink-0 text-xs text-muted-foreground">
 												{Math.round(approvalPct)}% approval
@@ -336,8 +374,11 @@
 								</AccordionTrigger>
 								<AccordionContent>
 									<div class="space-y-2">
-										<!-- Date -->
-										<div class="text-xs text-muted-foreground">
+										<!-- Solver profile link & date -->
+										<div
+											class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+										>
+											<ProfileLink pubkey={solution.pubkey} />
 											<TimeAgo timestamp={solution.createdAt} />
 										</div>
 
@@ -362,7 +403,7 @@
 													<VoteButton
 														{bountyAddress}
 														{solution}
-														pledges={detail.pledges}
+														pledges={[...projection.activePledges]}
 														existingVotes={votes}
 													/>
 												</div>

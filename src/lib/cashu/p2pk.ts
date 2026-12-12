@@ -13,6 +13,8 @@
 
 import type { Proof, P2PKOptions, Wallet } from '@cashu/cashu-ts';
 import type { P2PKLockParams, SwapResult } from './types';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+import { assertProofClaimAuthorizationAvailable } from './proof-claim-policy';
 
 /** Payment events preserve the complete compressed SEC1 key, including parity. */
 export function isCompressedPubkey(pubkeyHex: string): boolean {
@@ -38,23 +40,21 @@ export function nut11KeyXCoordinate(pubkeyHex: string): string {
 	throw new Error('Invalid NUT-11 pubkey: expected x-only or compressed secp256k1 hex');
 }
 
-/** Compare a NUT-11 key to a canonical event payment key by x-coordinate. */
+/** Compare a NUT-11 key to a canonical lowercase compressed SEC1 payment key, preserving parity. */
 export function nut11KeyMatchesXOnly(nut11Key: string, paymentPubkey: string): boolean {
 	assertCompressedPubkey(paymentPubkey);
 	return nut11Key.toLowerCase() === paymentPubkey;
 }
 
 /**
- * Normalize a public key to compressed SEC1 format (02-prefixed) as required by NUT-11.
+ * Validate and lowercase an already-compressed SEC1 public key as required by NUT-11.
  *
- * Nostr uses x-only (32-byte / 64 hex char) public keys, but NUT-11 P2PK secrets
- * require compressed SEC1 format (33-byte / 66 hex char with 02 or 03 prefix).
- * For x-only keys, we prepend 02 because BIP-340 x-only keys always correspond
- * to the even-y point.
+ * Parity-less 32-byte x-only keys are rejected because inventing an `02` prefix
+ * can redirect an odd-parity (`03`) payment key.
  *
- * @param pubkeyHex - Hex-encoded public key (x-only 64 chars or compressed 66 chars).
- * @returns Compressed public key in hex (66 chars with 02/03 prefix).
- * @throws If the key is not valid-length hexadecimal.
+ * @param pubkeyHex - Hex-encoded compressed SEC1 public key (66 hex chars with 02 or 03 prefix).
+ * @returns Lowercase compressed public key in hex (66 chars with 02/03 prefix).
+ * @throws If the key is not a valid 33-byte compressed SEC1 hex string.
  */
 export function toCompressedPubkey(pubkeyHex: string): string {
 	const key = pubkeyHex.toLowerCase();
@@ -76,7 +76,7 @@ export function toCompressedPubkey(pubkeyHex: string): string {
  * The resulting options can be used with `wallet.send()` or `OutputType`.
  * Pubkeys are normalized to compressed SEC1 format per NUT-11.
  *
- * @param pubkeyHex - Hex-encoded public key to lock to (x-only 32-byte or compressed 33-byte).
+ * @param pubkeyHex - Hex-encoded compressed SEC1 public key (33-byte / 66 hex chars).
  * @param refundLocktimeUnix - Optional Unix timestamp after which refund keys can spend.
  * @param refundKeys - Refund public keys required whenever a locktime is set.
  * @returns P2PKOptions suitable for @cashu/cashu-ts operations.
@@ -161,9 +161,19 @@ export async function lockProofsToKey(
 ): Promise<SwapResult> {
 	const { assertPaymentWritesEnabled } = await import('$lib/utils/env');
 	assertPaymentWritesEnabled();
-	const amount = proofs.reduce((sum, p) => sum + p.amount, 0);
+	assertProofClaimAuthorizationAvailable();
 
-	if (amount <= 0) {
+	if (refundLocktimeUnix !== undefined) {
+		return {
+			success: false,
+			sendProofs: [],
+			keepProofs: [],
+			fees: 0,
+			error: 'Permanent P2PK locks must not set a locktime'
+		};
+	}
+
+	if (proofs.length === 0) {
 		return {
 			success: false,
 			sendProofs: [],
@@ -173,11 +183,38 @@ export async function lockProofsToKey(
 		};
 	}
 
-	const p2pkOptions = createP2PKLock(
-		pubkeyHex,
-		refundLocktimeUnix,
-		refundLocktimeUnix === undefined ? undefined : [pubkeyHex]
-	);
+	if (proofs.length > SECURITY_LIMITS.maxTokenProofs) {
+		return {
+			success: false,
+			sendProofs: [],
+			keepProofs: [],
+			fees: 0,
+			error: 'Too many token proofs'
+		};
+	}
+
+	if (proofs.some((p) => !Number.isSafeInteger(p.amount) || p.amount <= 0)) {
+		return {
+			success: false,
+			sendProofs: [],
+			keepProofs: [],
+			fees: 0,
+			error: 'Every proof must have a positive integer amount (zero amount not allowed)'
+		};
+	}
+
+	const amount = proofs.reduce((sum, p) => sum + p.amount, 0);
+	if (!Number.isSafeInteger(amount) || amount <= 0) {
+		return {
+			success: false,
+			sendProofs: [],
+			keepProofs: [],
+			fees: 0,
+			error: 'Invalid total proof amount'
+		};
+	}
+
+	const p2pkOptions = createP2PKLock(pubkeyHex);
 
 	try {
 		assertNut11Support(wallet);
@@ -210,8 +247,9 @@ export async function lockProofsToKey(
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 
-		// Detect double-spend errors from the mint
+		// Detect double-spend errors from the mint without exposing raw error bodies
 		const isDoubleSpend =
+			(err instanceof Error && err.name === 'MintProofSpentError') ||
 			message.toLowerCase().includes('already spent') ||
 			message.toLowerCase().includes('token already spent');
 
@@ -222,7 +260,7 @@ export async function lockProofsToKey(
 			fees: 0,
 			error: isDoubleSpend
 				? 'Token proofs have already been spent (double-spend)'
-				: `P2PK lock failed: ${message}`
+				: 'P2PK lock failed'
 		};
 	}
 }

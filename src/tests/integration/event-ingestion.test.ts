@@ -97,4 +97,48 @@ describe('verified event ingestion and real IndexedDB restore', () => {
 		});
 		expect(await getDatabase()!.count('events')).toBe(0);
 	});
+
+	it('preserves IndexedDB persistence after a cache version mismatch during initCache', async () => {
+		await clearAllCaches();
+		localStorage.setItem('bounty.ninja:cache-version', '999');
+		await initCache();
+
+		const event = signedBounty();
+		expect(ingestEvent(event, 'relay')).toBe(true);
+		await vi.waitFor(async () =>
+			expect(await getDatabase()!.get('events', getEventUID(event))).toBeDefined()
+		);
+	});
+
+	it('buffers pendingPersist until multi-batch initial scan completes (>64 rows)', async () => {
+		const db = getDatabase()!;
+		// Seed 70 rows directly into IDB so a fresh initCache() requires >1 cursor batch
+		const seeded = Array.from({ length: 70 }, () => signedBounty());
+		const tx = db.transaction('events', 'readwrite');
+		for (const evt of seeded) {
+			await tx.store.put({ event: evt, tags: getEventTags(evt) }, getEventUID(evt));
+		}
+		await tx.done;
+
+		// Close the original handle so freshCache owns the sole connection to nostr-idb
+		db.close();
+
+		// Fresh module instance opens the pre-populated DB with >64 rows
+		vi.resetModules();
+		const freshCache = await import('$lib/nostr/cache');
+		const freshIngestion = await import('$lib/nostr/event-ingestion');
+		try {
+			await freshCache.initCache();
+			const fresh = signedBounty();
+			expect(freshIngestion.ingestEvent(fresh, 'relay')).toBe(true);
+			// Event is buffered while initial scan finishes in scheduleUpkeep (50ms) and then persisted
+			await vi.waitFor(
+				async () =>
+					expect(await freshCache.getDatabase()!.get('events', getEventUID(fresh))).toBeDefined(),
+				{ timeout: 2_000 }
+			);
+		} finally {
+			await freshCache.clearAllCaches();
+		}
+	});
 });

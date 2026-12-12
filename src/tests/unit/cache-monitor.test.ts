@@ -206,6 +206,18 @@ describe('CacheMonitor', () => {
 
 			expect(cacheMonitor.estimatedSizeFormatted).toBe('1.0 MB');
 		});
+
+		it.each([-100, 0, 0.5, Number.NaN, Number.POSITIVE_INFINITY])(
+			'guards formatBytes against non-positive, fractional, and non-finite input: %s',
+			async (bytes) => {
+				mockEstimateCacheSize.mockResolvedValue(bytes);
+				const { cacheMonitor } = cacheMonitorModule;
+
+				await cacheMonitor.refresh();
+
+				expect(cacheMonitor.estimatedSizeFormatted).toBe('0 B');
+			}
+		);
 	});
 
 	// ── startMonitoring / stopMonitoring ──────────────────────────────

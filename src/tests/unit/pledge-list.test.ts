@@ -158,17 +158,6 @@ describe('actual pledge list — authoritative financial status', () => {
 			solutionId: 'solution',
 			solverPubkey: AUTHOR
 		};
-		const rawRetraction: Retraction = {
-			event: item.event,
-			id: 'raw-retraction',
-			pubkey: AUTHOR,
-			taskAddress: ADDRESS,
-			type: 'pledge',
-			pledgeEventId: item.id,
-			reason: 'Untrusted claim',
-			createdAt: 2,
-			hasSolutions: false
-		};
 		const detail: BountyDetail = {
 			event: item.event,
 			id: 'bounty',
@@ -196,8 +185,7 @@ describe('actual pledge list — authoritative financial status', () => {
 			target: document.body,
 			props: {
 				detail,
-				projection: projection({ invalidPledges: [item] }),
-				retractions: [rawRetraction]
+				projection: projection({ invalidPledges: [item] })
 			}
 		});
 		flushSync();

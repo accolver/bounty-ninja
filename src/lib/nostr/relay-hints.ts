@@ -2,15 +2,12 @@ import { config } from '$lib/config';
 import { isValidRelayUrl } from '$lib/utils/relay-validation';
 
 function normalizeRelayUrl(value: string, allowLocalInsecure: boolean): string | null {
-	try {
-		const url = new URL(value);
-		if (url.username || url.password || !url.hostname) return null;
-		if (url.protocol !== 'wss:' && !(allowLocalInsecure && url.protocol === 'ws:')) return null;
-		const path = url.pathname.replace(/\/+$/, '');
-		return `${url.protocol}//${url.host}${path}${url.search}`;
-	} catch {
-		return null;
-	}
+	const result = isValidRelayUrl(value, {
+		allowPrivate: allowLocalInsecure,
+		allowInsecureLocal: allowLocalInsecure
+	});
+	if (!result.valid || !result.normalized) return null;
+	return result.normalized.replace(/\/+$/, '');
 }
 
 /** Use configured relays only. Untrusted naddr hints must never create connections implicitly. */

@@ -29,4 +29,12 @@ describe('decodeBountyNaddr', () => {
 	it('rejects malformed identifiers', () => {
 		expect(() => decodeBountyNaddr('not-an-naddr')).toThrow();
 	});
+
+	it('rejects identifiers exceeding 128 characters and accepts 128 characters', () => {
+		const ok = nip19.naddrEncode({ kind: 37300, pubkey, identifier: 'x'.repeat(128) });
+		expect(decodeBountyNaddr(ok).dTag).toHaveLength(128);
+
+		const tooLong = nip19.naddrEncode({ kind: 37300, pubkey, identifier: 'x'.repeat(129) });
+		expect(() => decodeBountyNaddr(tooLong)).toThrow();
+	});
 });

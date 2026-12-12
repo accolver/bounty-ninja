@@ -1,4 +1,4 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const { publicEnv } = vi.hoisted(() => ({
 	publicEnv: {} as Record<string, string | undefined>
@@ -10,6 +10,7 @@ vi.mock('$env/dynamic/public', () => ({
 }));
 
 const {
+	isLoopbackApp,
 	getDefaultRelays,
 	getDefaultMint,
 	arePaymentWritesEnabled,
@@ -24,6 +25,10 @@ describe('env accessors', () => {
 	beforeEach(() => {
 		for (const key of Object.keys(publicEnv)) delete publicEnv[key];
 		localStorage.clear();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
 	});
 
 	it('getDefaultRelays returns fallback relay list when env is undefined', () => {
@@ -44,6 +49,50 @@ describe('env accessors', () => {
 			JSON.stringify({ relays: ['ws://127.0.0.1:10547', 'ws://127.0.0.1:10548'] })
 		);
 		expect(getDefaultRelays()).toEqual(['ws://127.0.0.1:10547', 'ws://127.0.0.1:10548']);
+	});
+
+	it('identifies loopback hostnames including bracketed IPv6 loopback', () => {
+		for (const hostname of ['localhost', '127.0.0.1', '::1', '[::1]']) {
+			vi.stubGlobal('window', { location: { hostname } });
+			expect(isLoopbackApp()).toBe(true);
+		}
+		vi.stubGlobal('window', { location: { hostname: 'bounty.ninja' } });
+		expect(isLoopbackApp()).toBe(false);
+
+		vi.stubGlobal('window', undefined);
+		expect(isLoopbackApp()).toBe(false);
+	});
+
+	it('validates, normalizes, and deduplicates PUBLIC_LOCAL_RELAY across loopback apps', () => {
+		publicEnv.PUBLIC_DEFAULT_RELAYS = 'wss://relay.example.com,ws://127.0.0.1:10547';
+		publicEnv.PUBLIC_LOCAL_RELAY = 'ws://127.0.0.1:10547/';
+		vi.stubGlobal('window', { location: { hostname: '127.0.0.1' } });
+		expect(getDefaultRelays()).toEqual(['wss://relay.example.com', 'ws://127.0.0.1:10547']);
+
+		publicEnv.PUBLIC_LOCAL_RELAY = 'ws://[::1]:10548/';
+		vi.stubGlobal('window', { location: { hostname: '[::1]' } });
+		expect(getDefaultRelays()).toEqual([
+			'wss://relay.example.com',
+			'ws://127.0.0.1:10547',
+			'ws://[::1]:10548'
+		]);
+	});
+
+	it('never bypasses relay validation for invalid or non-loopback PUBLIC_LOCAL_RELAY', () => {
+		publicEnv.PUBLIC_DEFAULT_RELAYS = 'wss://relay.example.com';
+
+		// Arbitrary non-relay strings are rejected even on localhost
+		vi.stubGlobal('window', { location: { hostname: 'localhost' } });
+		publicEnv.PUBLIC_LOCAL_RELAY = 'http://evil.example.com/inject';
+		expect(getDefaultRelays()).toEqual(['wss://relay.example.com']);
+
+		publicEnv.PUBLIC_LOCAL_RELAY = 'ws://public-insecure.example.com';
+		expect(getDefaultRelays()).toEqual(['wss://relay.example.com']);
+
+		// Private local relays are rejected on production hosts
+		vi.stubGlobal('window', { location: { hostname: 'bounty.ninja' } });
+		publicEnv.PUBLIC_LOCAL_RELAY = 'ws://localhost:10547';
+		expect(getDefaultRelays()).toEqual(['wss://relay.example.com']);
 	});
 
 	it('getDefaultMint returns fallback mint URL', () => {

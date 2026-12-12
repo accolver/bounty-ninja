@@ -263,4 +263,29 @@ describe('RateLimiter', () => {
 			expect(result.remainingMs).toBe(0);
 		});
 	});
+
+	describe('retraction, reputation cooldowns and map bounding', () => {
+		it('enforces explicit cooldowns for RETRACTION_KIND (7305) and REPUTATION_KIND (7306)', () => {
+			limiter.recordPublish(7305);
+			limiter.recordPublish(7306);
+
+			vi.advanceTimersByTime(29_999);
+			expect(limiter.canPublish(7305).allowed).toBe(false);
+			expect(limiter.canPublish(7306).allowed).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(limiter.canPublish(7305).allowed).toBe(true);
+			expect(limiter.canPublish(7306).allowed).toBe(true);
+		});
+
+		it('evicts oldest tracked keys past the 500 entry bound', () => {
+			for (let i = 0; i < 501; i++) {
+				limiter.recordPublish(37300, `bounty-${i}`);
+			}
+			// bounty-0 was evicted when bounty-500 was recorded
+			expect(limiter.canPublish(37300, 'bounty-0').allowed).toBe(true);
+			// bounty-500 is still tracked
+			expect(limiter.canPublish(37300, 'bounty-500').allowed).toBe(false);
+		});
+	});
 });

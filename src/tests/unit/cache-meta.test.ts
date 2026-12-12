@@ -104,4 +104,34 @@ describe('cache-meta', () => {
 			expect(FRESHNESS.APPLICATIONS).toBe(60_000);
 		});
 	});
+
+	describe('resilience to corrupted or unavailable localStorage', () => {
+		it.each(['null', '[]', '{}', '{"queries":null}', '{"queries":[]}'])(
+			'recovers from malformed stored JSON: %s',
+			(raw) => {
+				localStorage.setItem('bounty.ninja:cache-meta', raw);
+				expect(getQueryMeta('abc')).toBeNull();
+				recordQueryFetch('abc', 3);
+				expect(getQueryMeta('abc')?.eventCount).toBe(3);
+			}
+		);
+
+		it('does not throw when localStorage throws', () => {
+			const origSet = Storage.prototype.setItem;
+			const origRemove = Storage.prototype.removeItem;
+			Storage.prototype.setItem = () => {
+				throw new Error('storage disabled');
+			};
+			Storage.prototype.removeItem = () => {
+				throw new Error('storage disabled');
+			};
+			try {
+				expect(() => recordQueryFetch('abc', 1)).not.toThrow();
+				expect(() => clearCacheMeta()).not.toThrow();
+			} finally {
+				Storage.prototype.setItem = origSet;
+				Storage.prototype.removeItem = origRemove;
+			}
+		});
+	});
 });

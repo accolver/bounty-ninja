@@ -24,12 +24,21 @@
 	const releasedPledgers = $derived(new Set(payouts.map((p) => p.pubkey)).size);
 
 	let copiedIndex = $state<number | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+	$effect(() => () => {
+		clearTimeout(copyTimer);
+	});
 
 	async function copyToken(token: string, index: number) {
 		try {
 			await navigator.clipboard.writeText(token);
 			copiedIndex = index;
-			setTimeout(() => (copiedIndex = null), 2000);
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
+				copyTimer = undefined;
+				copiedIndex = null;
+			}, 2000);
 		} catch {
 			copiedIndex = null;
 		}

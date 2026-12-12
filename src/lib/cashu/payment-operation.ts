@@ -109,6 +109,9 @@ async function signOutputs(
 	record: PaymentOperationRecord,
 	driver: PaymentOperationDriver
 ): Promise<PaymentOperationRecord> {
+	// Unsigned pledge/release operations cannot continue into new publication while
+	// proof-claim authorization is unavailable; exact signed-event retry remains in publishSigned.
+	assertNewSpendAuthorized(record.intent);
 	if (!record.recovery) {
 		return requireRecovery(journal, record, new Error('Created outputs are unavailable'));
 	}
@@ -177,7 +180,23 @@ export async function resumePaymentOperation(
 	if (record.status === 'spending') {
 		return requireRecovery(journal, record, new Error('Mint spend outcome is unknown'));
 	}
-	if (record.status === 'outputs-created') return signOutputs(journal, record, driver);
+	if (record.status === 'awaiting-wallet') {
+		return requireRecovery(journal, record, new Error('External wallet handoff is still pending'));
+	}
+	if (record.status === 'token-verified') {
+		if (record.intent.kind === 'release') {
+			assertNewSpendAuthorized(record.intent);
+			return requireRecovery(
+				journal,
+				record,
+				new Error('Source spend confirmation is still pending')
+			);
+		}
+		return signOutputs(journal, record, driver);
+	}
+	if (record.status === 'source-spent' || record.status === 'outputs-created') {
+		return signOutputs(journal, record, driver);
+	}
 	if (record.status === 'event-signed') return publishSigned(journal, record, driver);
 	if (record.status === 'published') return confirmPublished(journal, record, driver);
 	if (record.signedEvent) return publishSigned(journal, record, driver);

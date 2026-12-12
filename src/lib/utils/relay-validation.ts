@@ -7,33 +7,12 @@
  * - Must not target localhost/private-network hosts unless allowPrivate is true
  */
 
+import { isPrivateOrReservedHostname } from './network-policy';
+
 export interface RelayUrlValidationResult {
 	valid: boolean;
 	error?: string;
 	normalized?: string;
-}
-
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-
-function isPrivateHostname(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/^\[(.*)]$/, '$1');
-	if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-	if (host === '::1') return true;
-	if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) return true;
-
-	const match = IPV4_RE.exec(host);
-	if (!match) return false;
-	const octets = match.slice(1).map((n) => Number(n));
-	if (octets.some((n) => n < 0 || n > 255)) return true;
-	const [a, b] = octets;
-	return (
-		a === 10 ||
-		a === 127 ||
-		(a === 172 && b >= 16 && b <= 31) ||
-		(a === 192 && b === 168) ||
-		(a === 169 && b === 254) ||
-		a === 0
-	);
 }
 
 export function normalizeRelayUrl(url: string): string {
@@ -43,7 +22,7 @@ export function normalizeRelayUrl(url: string): string {
 	parsed.hash = '';
 	parsed.search = '';
 	if (parsed.pathname === '/') parsed.pathname = '';
-	if (parsed.port === '443') parsed.port = '';
+	if (parsed.protocol === 'wss:' && parsed.port === '443') parsed.port = '';
 	return parsed.toString().replace(/\/$/, '');
 }
 
@@ -53,14 +32,15 @@ export function isValidRelayUrl(
 ): RelayUrlValidationResult {
 	try {
 		const parsed = new URL(url.trim());
-		const isPrivate = isPrivateHostname(parsed.hostname);
+		const strippedHostname = parsed.hostname.replace(/\.+$/, '');
+		const isPrivate = isPrivateOrReservedHostname(parsed.hostname);
 
 		if (parsed.protocol !== 'wss:') {
 			if (!(options.allowInsecureLocal && isPrivate && parsed.protocol === 'ws:')) {
 				return { valid: false, error: 'Must use wss:// protocol' };
 			}
 		}
-		if (!parsed.hostname || parsed.hostname.length < 3) {
+		if (!strippedHostname || strippedHostname.length < 3) {
 			return { valid: false, error: 'Invalid hostname' };
 		}
 		if (parsed.username || parsed.password) {

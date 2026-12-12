@@ -81,7 +81,12 @@ function makeSignedEvent(template?: Partial<NostrEvent>): NostrEvent {
 		pubkey: TEST_PUBKEY,
 		created_at: Math.floor(Date.now() / 1000),
 		kind: 37300,
-		tags: [['client', 'bounty.ninja']],
+		tags: [
+			['d', 'test-bounty'],
+			['title', 'Test bounty'],
+			['reward', '1000'],
+			['client', 'bounty.ninja']
+		],
 		content: 'test content',
 		sig: TEST_SIG,
 		...template
@@ -92,7 +97,12 @@ function makeTemplate(): EventTemplate {
 	return {
 		kind: 37300,
 		created_at: Math.floor(Date.now() / 1000),
-		tags: [['client', 'bounty.ninja']],
+		tags: [
+			['d', 'test-bounty'],
+			['title', 'Test bounty'],
+			['reward', '1000'],
+			['client', 'bounty.ninja']
+		],
 		content: 'test content'
 	};
 }
@@ -182,8 +192,8 @@ describe('publishEvent broadcast result', () => {
 		expect(result.event.sig).toBe(TEST_SIG);
 	});
 
-	it('optimistically ingests the event regardless of broadcast outcome', async () => {
-		mockedBroadcast.mockRejectedValue(new Error('All relays failed'));
+	it('ingests the event locally only when broadcast succeeds', async () => {
+		mockedBroadcast.mockResolvedValue(makeSuccessBroadcast());
 
 		await publishEvent(makeTemplate());
 
@@ -192,6 +202,64 @@ describe('publishEvent broadcast result', () => {
 			expect.objectContaining({ id: TEST_EVENT_ID }),
 			'local'
 		);
+	});
+
+	it('does NOT ingest the event locally when all relays reject or fail', async () => {
+		mockedBroadcast.mockRejectedValue(new Error('All relays failed'));
+
+		const result = await publishEvent(makeTemplate());
+
+		expect(result.broadcast.success).toBe(false);
+		expect(mockedIngestEvent).not.toHaveBeenCalled();
+	});
+
+	it('attaches client tag before signing without duplicating when already present', async () => {
+		mockedBroadcast.mockResolvedValue(makeSuccessBroadcast());
+		const templateWithoutClient: EventTemplate = {
+			kind: 37300,
+			created_at: Math.floor(Date.now() / 1000),
+			tags: [
+				['d', 'test-bounty'],
+				['title', 'Test bounty'],
+				['reward', '1000']
+			],
+			content: 'test content'
+		};
+
+		await publishEvent(templateWithoutClient);
+
+		expect(mockSign).toHaveBeenCalledWith(
+			expect.objectContaining({
+				tags: [
+					['d', 'test-bounty'],
+					['title', 'Test bounty'],
+					['reward', '1000'],
+					['client', 'bounty.ninja']
+				]
+			})
+		);
+	});
+
+	it('rejects tampered content, kind, or tags returned by an external signer', async () => {
+		mockedBroadcast.mockResolvedValue(makeSuccessBroadcast());
+		mockSign.mockResolvedValueOnce(makeSignedEvent({ content: 'tampered content' }));
+
+		await expect(publishEvent(makeTemplate())).rejects.toThrow('modified');
+		expect(mockedBroadcast).not.toHaveBeenCalled();
+		expect(mockedIngestEvent).not.toHaveBeenCalled();
+
+		mockSign.mockResolvedValueOnce(
+			makeSignedEvent({
+				tags: [
+					['d', 'other-bounty'],
+					['title', 'Test bounty'],
+					['reward', '1000'],
+					['client', 'bounty.ninja']
+				]
+			})
+		);
+		await expect(publishEvent(makeTemplate())).rejects.toThrow('modified');
+		expect(mockedBroadcast).not.toHaveBeenCalled();
 	});
 
 	it('returns partial broadcast result (some relays accepted, some rejected)', async () => {

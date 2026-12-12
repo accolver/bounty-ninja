@@ -11,7 +11,12 @@ import { inspectEventShape } from '$lib/nostr/ingestion-budget';
 
 vi.mock('$lib/nostr/cache', () => ({ getDatabase: vi.fn() }));
 import { getDatabase } from '$lib/nostr/cache';
-import { estimateCacheSize, getCacheEventCount, scheduleEviction } from '$lib/nostr/cache-eviction';
+import {
+	emergencyEviction,
+	estimateCacheSize,
+	getCacheEventCount,
+	scheduleEviction
+} from '$lib/nostr/cache-eviction';
 
 const secret = generateSecretKey();
 function event(index: number, created_at = Math.floor(Date.now() / 1000)) {
@@ -172,5 +177,38 @@ describe('cursor-based public cache budgets', () => {
 		expect(await scheduleEviction(null)).toEqual({ ageEvicted: 0, countEvicted: 0, remaining: 0 });
 		expect(await getCacheEventCount()).toBe(0);
 		expect(await estimateCacheSize()).toBe(0);
+	});
+
+	it('enforces emergency eviction halved limits across multiple batches through the full DB', async () => {
+		await addEvents(
+			db,
+			Array.from({ length: 15 }, (_, i) => event(i))
+		);
+		const result = await emergencyEviction(null, { maxEvents: 6, batchSize: 2 });
+		expect(result.complete).toBe(true);
+		expect(result.scanned).toBe(15);
+		expect(result.remaining).toBe(3);
+		expect(await db.count('events')).toBe(3);
+	});
+
+	it('uses NIP-01 lowest-id tie-breaking and ignores d tags on kind 0 in PublicCacheBudget', async () => {
+		const budget = new PublicCacheBudget(db);
+		await budget.maintain();
+
+		const p1 = finalizeEvent(
+			{ kind: 0, created_at: 500, content: '{"name":"one"}', tags: [['d', 'x']] },
+			secret
+		);
+		const p2 = finalizeEvent(
+			{ kind: 0, created_at: 500, content: '{"name":"two"}', tags: [['d', 'y']] },
+			secret
+		);
+		const [lower, higher] = p1.id < p2.id ? [p1, p2] : [p2, p1];
+
+		expect(await budget.persist(higher)).toBe(true);
+		expect(await budget.persist(lower)).toBe(true);
+		expect(await db.count('events')).toBe(1);
+		const stored = await db.get('events', `0:${lower.pubkey}:`);
+		expect(stored?.event.id).toBe(lower.id);
 	});
 });

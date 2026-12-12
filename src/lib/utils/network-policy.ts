@@ -62,6 +62,10 @@ function isBlockedIpv6(hostname: string): boolean {
 		return isBlockedIpv4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff]);
 	}
 
+	const isSiitIpv4Translated =
+		groups.slice(0, 4).every((group) => group === 0) && groups[4] === 0xffff && groups[5] === 0;
+	if (isSiitIpv4Translated) return true;
+
 	return (
 		groups.slice(0, 6).every((group) => group === 0) ||
 		(first & 0xfe00) === 0xfc00 ||
@@ -73,23 +77,32 @@ function isBlockedIpv6(hostname: string): boolean {
 	);
 }
 
+/** Return true when a hostname resolves syntactically to a local, private, or reserved address. */
+export function isPrivateOrReservedHostname(hostname: string): boolean {
+	const normalized = hostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.+$/, '');
+	if (!normalized) return true;
+
+	const isIpv6 = normalized.includes(':');
+	const ipv4 = isIpv6 ? null : parseIpv4(normalized);
+	return (
+		normalized === 'localhost' ||
+		normalized.endsWith('.localhost') ||
+		normalized.endsWith('.local') ||
+		(isIpv6 && isBlockedIpv6(normalized)) ||
+		(ipv4 !== null && isBlockedIpv4(ipv4))
+	);
+}
+
 /** Reject URLs that could expose a visitor's network or browser to an event author. */
 export function normalizePublicHttpsUrl(value: string): string | null {
 	try {
 		const url = new URL(value);
-		const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-		const isIpv6 = hostname.includes(':');
-		const ipv4 = isIpv6 ? null : parseIpv4(hostname);
-		if (url.protocol !== 'https:' || url.username || url.password || !hostname) return null;
-		if (
-			hostname === 'localhost' ||
-			hostname.endsWith('.localhost') ||
-			hostname.endsWith('.local') ||
-			(isIpv6 && isBlockedIpv6(hostname)) ||
-			(ipv4 !== null && isBlockedIpv4(ipv4))
-		) {
-			return null;
-		}
+		if (url.protocol !== 'https:' || url.username || url.password || !url.hostname) return null;
+		if (isPrivateOrReservedHostname(url.hostname)) return null;
 		url.hash = '';
 		return url.href.replace(/\/$/, '');
 	} catch {

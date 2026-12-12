@@ -40,6 +40,7 @@ vi.mock('$lib/utils/env', () => ({
 import {
 	getCachedProfile,
 	batchLoadProfiles,
+	warmProfileCache,
 	clearProfileCache,
 	getProfileCacheStats
 } from '$lib/nostr/profile-cache';
@@ -140,6 +141,90 @@ describe('profile-cache', () => {
 
 			clearProfileCache();
 			expect(getProfileCacheStats().size).toBe(0);
+		});
+
+		it('cancels active relay subscriptions on clearProfileCache', () => {
+			const unsub = vi.fn();
+			vi.mocked(pool.relay).mockReturnValueOnce({
+				subscription: vi.fn(() => ({
+					pipe: vi.fn(() => ({
+						subscribe: vi.fn(() => ({ unsubscribe: unsub }))
+					}))
+				}))
+			} as any);
+
+			batchLoadProfiles(['pk-active']);
+			clearProfileCache();
+			expect(unsub).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('hardening checks', () => {
+		it('ignores non-object JSON profile payloads without crashing', () => {
+			for (const badContent of ['null', '[]', '123', '"hello"', '{invalid']) {
+				clearProfileCache();
+				const event = {
+					...makeProfileEvent('abc', 'Test'),
+					content: badContent
+				};
+				mockEventStore.getReplaceable.mockReturnValue(event as any);
+				const cached = getCachedProfile('abc');
+				expect(cached?.parsed).toEqual({});
+			}
+		});
+
+		it('ignores wrong-kind, wrong-pubkey, and stale created_at events in batch load', () => {
+			let observer: { next?: (e: any) => void; error?: () => void } | undefined;
+			vi.mocked(pool.relay).mockReturnValueOnce({
+				subscription: vi.fn(() => ({
+					pipe: vi.fn(() => ({
+						subscribe: vi.fn((obs: any) => {
+							observer = obs;
+							return { unsubscribe: vi.fn() };
+						})
+					}))
+				}))
+			} as any);
+
+			const loader = batchLoadProfiles(['pk1']);
+			expect(typeof observer?.error).toBe('function');
+
+			// Wrong kind and wrong pubkey must be ignored
+			observer!.next!({ ...makeProfileEvent('pk1', 'WrongKind'), kind: 1 });
+			observer!.next!(makeProfileEvent('other', 'WrongPubkey'));
+			expect(getProfileCacheStats().size).toBe(0);
+
+			// Valid newer profile admitted
+			const newer = { ...makeProfileEvent('pk1', 'Newer'), created_at: 2000 };
+			observer!.next!(newer);
+			expect(getCachedProfile('pk1')?.parsed.name).toBe('Newer');
+
+			// Older created_at must NOT overwrite newer cached profile
+			const older = { ...makeProfileEvent('pk1', 'Older'), created_at: 1000 };
+			observer!.next!(older);
+			expect(getCachedProfile('pk1')?.parsed.name).toBe('Newer');
+			loader.unsubscribe();
+		});
+
+		it('chunks large batch author lists and keeps warmProfileCache fetchedAt at 0', async () => {
+			const subscriptionMock = vi.fn(() => ({
+				pipe: vi.fn(() => ({
+					subscribe: vi.fn(() => ({ unsubscribe: vi.fn() }))
+				}))
+			}));
+			vi.mocked(pool.relay).mockReturnValue({ subscription: subscriptionMock } as any);
+
+			const many = Array.from({ length: 205 }, (_, i) => `pk-${i}`);
+			const loader = batchLoadProfiles(many);
+			expect(subscriptionMock).toHaveBeenCalledTimes(3);
+			loader.unsubscribe();
+
+			clearProfileCache();
+			const event = makeProfileEvent('warm-pk', 'Warm');
+			mockEventStore.getReplaceable.mockReturnValue(event as any);
+			await warmProfileCache(['warm-pk']);
+			const warmed = getCachedProfile('warm-pk');
+			expect(warmed?.fetchedAt).toBe(0);
 		});
 	});
 });

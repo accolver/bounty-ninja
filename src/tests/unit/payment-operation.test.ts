@@ -226,4 +226,53 @@ describe('payment operation orchestration', () => {
 			'Recovery material is unavailable'
 		);
 	});
+
+	it('explicitly handles awaiting-wallet, token-verified, and source-spent records', async () => {
+		const awaiting = await journal.create(intent, 'awaiting-with-recovery', {
+			recovery: { token: 'cashuBpending' }
+		});
+		await journal.transition(awaiting.id, 'awaiting-wallet');
+		await expect(resumePaymentOperation(awaiting.id, driver, journal)).rejects.toThrow(
+			'External wallet handoff is still pending'
+		);
+		expect(driver.sign).not.toHaveBeenCalled();
+		expect((await journal.get(awaiting.id))?.status).toBe('recovery-required');
+
+		const releaseVerified = await journal.create(intent, 'release-token-verified');
+		await journal.transition(releaseVerified.id, 'awaiting-wallet');
+		await journal.transition(releaseVerified.id, 'token-verified', {
+			recovery: { token: 'cashuBverified' }
+		});
+		await expect(resumePaymentOperation(releaseVerified.id, driver, journal)).rejects.toThrow(
+			'Source spend confirmation is still pending'
+		);
+		expect(driver.sign).not.toHaveBeenCalled();
+
+		const pledgeIntent: PaymentOperationIntent = {
+			kind: 'pledge',
+			sourceEventIds: [],
+			mintUrl: 'https://mint.example',
+			amount: 10,
+			requiresWalletHandoff: false,
+			bountyAddress: `37300:${'a'.repeat(64)}:bounty`,
+			targetPaymentPubkey: `02${'b'.repeat(64)}`
+		};
+		const pledgeVerified = await journal.create(pledgeIntent, 'pledge-token-verified', {
+			recovery: { token: 'cashuBpledge' }
+		});
+		await journal.transition(pledgeVerified.id, 'token-verified');
+		await expect(resumePaymentOperation(pledgeVerified.id, driver, journal)).resolves.toMatchObject(
+			{ status: 'confirmed' }
+		);
+
+		const sourceSpent = await journal.create(intent, 'source-spent');
+		await journal.transition(sourceSpent.id, 'awaiting-wallet');
+		await journal.transition(sourceSpent.id, 'token-verified', {
+			recovery: { token: 'cashuBspent' }
+		});
+		await journal.transition(sourceSpent.id, 'source-spent');
+		await expect(resumePaymentOperation(sourceSpent.id, driver, journal)).resolves.toMatchObject({
+			status: 'confirmed'
+		});
+	});
 });

@@ -6,7 +6,12 @@ import { MintConnectionError } from './types';
 import { availability } from '$lib/stores/availability.svelte';
 import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 import { BoundedAsyncExecutor, type AsyncWorkContext } from '$lib/utils/bounded-async';
-import { assertMintAccess, normalizeMintAccessUrl, type MintAccess } from './mint-access';
+import {
+	assertMintAccess,
+	MintAccessDeniedError,
+	normalizeMintAccessUrl,
+	type MintAccess
+} from './mint-access';
 
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 3000;
@@ -14,11 +19,41 @@ const FAILURE_CACHE_TTL_MS = 5 * 60 * 1000;
 /** Hard transport limits apply to headers AND body, including SDK POST requests. */
 export const MINT_REQUEST_TIMEOUT_MS = 15_000;
 export const MAX_MINT_RESPONSE_BYTES = 1024 * 1024;
+const NUT00_PROOF_ALREADY_SPENT_CODE = 11001;
+
+/** Safe, body-redacted error for NUT-00 already-spent (11001) mint responses. */
+export class MintProofSpentError extends Error {
+	readonly code = NUT00_PROOF_ALREADY_SPENT_CODE;
+	constructor() {
+		super('Mint reported proofs already spent');
+		this.name = 'MintProofSpentError';
+	}
+}
+
 type CacheEntry = { wallet: Wallet } | { failedAt: number };
+interface InFlightCaller {
+	access: MintAccess | undefined;
+}
+interface InFlightEntry {
+	promise: Promise<Wallet>;
+	callers: Set<InFlightCaller>;
+}
 // Positive and negative entries share one LRU budget; Mint lives inside Wallet.
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<Wallet>>();
+const inFlight = new Map<string, InFlightEntry>();
 const initialization = new BoundedAsyncExecutor();
+
+function assertAnyCallerAuthorized(url: string, callers: ReadonlySet<InFlightCaller>): void {
+	for (const caller of callers) {
+		try {
+			assertMintAccess(url, caller.access);
+			return;
+		} catch {
+			// Check whether another active caller still authorizes this mint.
+		}
+	}
+	throw new MintAccessDeniedError();
+}
 
 /** Keep SDK requests inside this mint and prevent redirects/cookies bypassing policy. */
 function mintRequest(mint: string): RequestFn {
@@ -55,7 +90,6 @@ function mintRequest(mint: string): RequestFn {
 				});
 				if (
 					controller.signal.aborted ||
-					!response.ok ||
 					!response.body ||
 					Number(response.headers.get('content-length')) > MAX_MINT_RESPONSE_BYTES
 				) {
@@ -81,18 +115,34 @@ function mintRequest(mint: string): RequestFn {
 						size += value.byteLength;
 					}
 					const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
-					return JSON.parse(json) as T;
+					const parsed = JSON.parse(json) as unknown;
+					if (!response.ok) {
+						if (
+							parsed &&
+							typeof parsed === 'object' &&
+							!Array.isArray(parsed) &&
+							(parsed as { code?: unknown }).code === NUT00_PROOF_ALREADY_SPENT_CODE
+						) {
+							throw new MintProofSpentError();
+						}
+						throw new Error('Mint request failed');
+					}
+					return parsed as T;
 				} finally {
 					reader.releaseLock();
 					reader = undefined;
 				}
 			})();
 			return await Promise.race([request, aborted]);
-		} catch {
+		} catch (error) {
 			abort();
+			if (error instanceof MintProofSpentError) {
+				throw error;
+			}
 			// A failed/aborted POST may have spent proofs. Do not retry it here;
 			// the existing operation driver must preserve its uncertain recovery state.
 			// Never expose bodies or mint-controlled/JSON-parser error payloads.
+			// eslint-disable-next-line preserve-caught-error -- intentionally redact mint/parser error payloads
 			throw new Error('Mint request failed');
 		} finally {
 			clearTimeout(timer);
@@ -112,12 +162,12 @@ function remember(url: string, entry: CacheEntry): void {
 async function initializeWallet(
 	wallet: Wallet,
 	url: string,
-	access: MintAccess | undefined,
+	callers: ReadonlySet<InFlightCaller>,
 	context: AsyncWorkContext
 ): Promise<void> {
 	for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
 		context.throwIfStale();
-		assertMintAccess(url, access);
+		assertAnyCallerAuthorized(url, callers);
 		try {
 			await wallet.loadMint();
 			return;
@@ -152,22 +202,24 @@ export async function getWallet(mintUrl?: string, access?: MintAccess): Promise<
 		}
 		cache.delete(url);
 	}
-	let pending = inFlight.get(url);
-	if (!pending) {
-		pending = initialization.submit(async (context) => {
+	const caller: InFlightCaller = { access };
+	let entry = inFlight.get(url);
+	if (!entry) {
+		const callers = new Set<InFlightCaller>([caller]);
+		const promise = initialization.submit(async (context) => {
 			context.throwIfStale();
-			assertMintAccess(url, access);
+			assertAnyCallerAuthorized(url, callers);
 			availability.checkingMint();
 			try {
 				const cashu = await getCashu();
 				context.throwIfStale();
-				assertMintAccess(url, access);
+				assertAnyCallerAuthorized(url, callers);
 				const wallet = new cashu.Wallet(new cashu.Mint(url, { customRequest: mintRequest(url) }), {
 					unit: 'sat'
 				});
-				await initializeWallet(wallet, url, access, context);
+				await initializeWallet(wallet, url, callers, context);
 				context.throwIfStale();
-				assertMintAccess(url, access);
+				assertAnyCallerAuthorized(url, callers);
 				remember(url, { wallet });
 				availability.mintReady();
 				return wallet;
@@ -180,20 +232,26 @@ export async function getWallet(mintUrl?: string, access?: MintAccess): Promise<
 				throw error;
 			}
 		});
+		entry = { promise, callers };
 		// Overflow is already rejected; do not retain unbounded rejected entries.
 		if (
 			inFlight.size <
 			SECURITY_LIMITS.maxVerificationConcurrency + SECURITY_LIMITS.maxVerificationQueue
 		) {
-			inFlight.set(url, pending);
+			inFlight.set(url, entry);
 		}
+	} else {
+		entry.callers.add(caller);
 	}
 	try {
-		const wallet = await pending;
+		const wallet = await entry.promise;
 		assertMintAccess(url, access);
 		return wallet;
 	} finally {
-		if (inFlight.get(url) === pending) inFlight.delete(url);
+		entry.callers.delete(caller);
+		if (inFlight.get(url) === entry && entry.callers.size === 0) {
+			inFlight.delete(url);
+		}
 	}
 }
 

@@ -26,6 +26,10 @@ export function supportsPendingPaymentSchemas(
 	schemas: readonly number[],
 	metadata: ServiceWorkerUpdateMetadata
 ): boolean {
+	if (!Array.isArray(schemas) || !metadata || typeof metadata !== 'object') {
+		return false;
+	}
+
 	return (
 		Number.isSafeInteger(metadata.minimumPaymentJournalSchema) &&
 		Number.isSafeInteger(metadata.maximumPaymentJournalSchema) &&

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import type { Pledge } from '$lib/bounty/types';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { retractionBlueprint, reputationBlueprint } from '$lib/bounty/blueprints';
@@ -9,6 +8,7 @@
 	import { publishJournaledEvent } from '$lib/cashu/publish-journaled-event';
 	import { verifySourceProofsSpent } from '$lib/cashu/manual-token-verifier';
 	import { arePaymentWritesEnabled } from '$lib/utils/env';
+	import { connectivity } from '$lib/stores/connectivity.svelte';
 	import XCircle from '@lucide/svelte/icons/x-circle';
 
 	const {
@@ -24,42 +24,87 @@
 	} = $props();
 	const paymentWritesEnabled = arePaymentWritesEnabled();
 	let confirming = $state(false);
+	let starting = $state(false);
 	let publishing = $state(false);
 	let operation = $state<PaymentOperationRecord | null>(null);
 	let error = $state('');
 
-	onMount(async () => {
+	$effect(() => {
 		const pubkey = accountState.pubkey;
-		const pending = pubkey
-			? await paymentJournal.listPendingForAccount(pubkey)
-			: await paymentJournal.listPending();
-		operation =
-			pending.find(
-				(item) => item.intent.kind === 'reclaim' && item.intent.sourceEventIds.includes(pledge.id)
-			) ?? null;
-		if (operation) confirming = true;
+		const pledgeId = pledge.id;
+		operation = null;
+		confirming = false;
+		error = '';
+		let current = true;
+
+		void (
+			pubkey ? paymentJournal.listPendingForAccount(pubkey) : paymentJournal.listPending()
+		).then((pending) => {
+			if (!current || accountState.pubkey !== pubkey || pledge.id !== pledgeId) return;
+			const existing =
+				pending.find(
+					(item) => item.intent.kind === 'reclaim' && item.intent.sourceEventIds.includes(pledgeId)
+				) ?? null;
+			operation = existing;
+			if (existing) confirming = true;
+		});
+
+		return () => {
+			current = false;
+		};
 	});
 
 	async function beginReclaim() {
-		if (!paymentWritesEnabled || !financialDataComplete) return;
-		confirming = true;
-		if (!operation) {
-			operation = await paymentJournal.create({
-				kind: 'reclaim',
-				sourceEventIds: [pledge.id],
-				mintUrl: pledge.mintUrl,
-				amount: pledge.amount,
-				requiresWalletHandoff: false,
-				targetPaymentPubkey: pledge.paymentPubkey ?? undefined,
-				accountPubkey: accountState.pubkey ?? undefined
-			});
-			operation = await paymentJournal.transition(operation.id, 'awaiting-wallet');
+		if (
+			starting ||
+			publishing ||
+			!paymentWritesEnabled ||
+			!financialDataComplete ||
+			!connectivity.online ||
+			!accountState.pubkey ||
+			pledge.pubkey !== accountState.pubkey
+		) {
+			return;
+		}
+		starting = true;
+		error = '';
+		try {
+			confirming = true;
+			if (!operation) {
+				const created = await paymentJournal.create({
+					kind: 'reclaim',
+					sourceEventIds: [pledge.id],
+					mintUrl: pledge.mintUrl,
+					amount: pledge.amount,
+					requiresWalletHandoff: false,
+					targetPaymentPubkey: pledge.paymentPubkey ?? undefined,
+					accountPubkey: accountState.pubkey
+				});
+				operation = await paymentJournal.transition(created.id, 'awaiting-wallet');
+			}
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : 'Failed to start reclaim';
+		} finally {
+			starting = false;
 		}
 	}
 
 	async function handleRetract() {
-		if (!paymentWritesEnabled || !financialDataComplete || !operation || !accountState.pubkey)
+		if (
+			publishing ||
+			starting ||
+			!paymentWritesEnabled ||
+			!financialDataComplete ||
+			!connectivity.online ||
+			!operation ||
+			!accountState.pubkey ||
+			pledge.pubkey !== accountState.pubkey
+		) {
 			return;
+		}
+		if (operation.signedEvent && operation.signedEvent.pubkey !== accountState.pubkey) {
+			return;
+		}
 		publishing = true;
 		error = '';
 		try {
@@ -137,7 +182,14 @@
 			<Button
 				variant="outline"
 				size="sm"
-				disabled={publishing || !paymentWritesEnabled || !financialDataComplete}
+				disabled={publishing ||
+					starting ||
+					!paymentWritesEnabled ||
+					!financialDataComplete ||
+					!connectivity.online ||
+					pledge.pubkey !== accountState.pubkey ||
+					(operation?.signedEvent !== undefined &&
+						operation.signedEvent.pubkey !== accountState.pubkey)}
 				onclick={handleRetract}
 				>{publishing
 					? 'Checking mint...'
@@ -151,7 +203,12 @@
 	<button
 		type="button"
 		onclick={beginReclaim}
-		disabled={!paymentWritesEnabled || !financialDataComplete}
+		disabled={starting ||
+			publishing ||
+			!paymentWritesEnabled ||
+			!financialDataComplete ||
+			!connectivity.online ||
+			pledge.pubkey !== accountState.pubkey}
 		class="text-xs text-destructive transition-colors hover:text-destructive hover:cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
 		aria-label="Reclaim and retract pledge"
 	>

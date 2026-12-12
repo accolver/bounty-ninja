@@ -16,26 +16,49 @@ export async function publishJournaledEvent(
 	publish: PublishSigned = publishSignedEvent
 ): Promise<PaymentOperationRecord> {
 	assertPaymentWritesEnabled();
-	if (!record.signedEvent) throw new Error('The exact signed event is unavailable');
+	const current = await journal.get(record.id);
+	if (!current) throw new Error(`Payment operation not found: ${record.id}`);
+	if (current.status === 'confirmed') return current;
+	if (current.status === 'failed') {
+		throw new Error('Failed payment operation cannot be published');
+	}
+	if (current.status === 'published') {
+		if (
+			!current.intent.requiresWalletHandoff ||
+			Boolean(current.recovery?.walletHandoffConfirmedAt)
+		) {
+			return journal.transition(current.id, 'confirmed');
+		}
+		return current;
+	}
+	if (!current.signedEvent) throw new Error('The exact signed event is unavailable');
 
 	let broadcast: { success: boolean };
 	try {
-		broadcast = await publish(record.signedEvent);
+		broadcast = await publish(structuredClone(current.signedEvent));
 	} catch (error) {
-		if (record.status !== 'recovery-required') {
-			await journal.transition(record.id, 'recovery-required', { failureClass: 'relay' });
+		const latest = (await journal.get(current.id)) ?? current;
+		if (latest.status !== 'recovery-required') {
+			await journal.transition(latest.id, 'recovery-required', { failureClass: 'relay' });
 		}
 		throw error;
 	}
 	if (!broadcast.success) {
-		if (record.status !== 'recovery-required') {
-			await journal.transition(record.id, 'recovery-required', { failureClass: 'relay' });
+		const latest = (await journal.get(current.id)) ?? current;
+		if (latest.status !== 'recovery-required') {
+			await journal.transition(latest.id, 'recovery-required', { failureClass: 'relay' });
 		}
 		throw new Error('No relay accepted the event');
 	}
 
-	const published = await journal.transition(record.id, 'published', {
+	const published = await journal.transition(current.id, 'published', {
 		relayAcknowledgedAt: Date.now()
 	});
-	return journal.transition(published.id, 'confirmed');
+	if (
+		!published.intent.requiresWalletHandoff ||
+		Boolean(published.recovery?.walletHandoffConfirmedAt)
+	) {
+		return journal.transition(published.id, 'confirmed');
+	}
+	return published;
 }

@@ -115,14 +115,16 @@ describe('deriveReputation', () => {
 		const result = completeProjection(
 			1,
 			USER,
-			USER,
+			SOLVER,
 			[first, second],
 			[payout('payout-1', first), payout('payout-2', second)]
 		);
-		const score = deriveReputation(USER, [result]);
-		expect(score.bountiesCompleted).toBe(1);
-		expect(score.solutionsAccepted).toBe(1);
-		expect(score.pledgesReleased).toBe(2);
+		const creatorScore = deriveReputation(USER, [result]);
+		expect(creatorScore.bountiesCompleted).toBe(1);
+		expect(creatorScore.pledgesReleased).toBe(2);
+
+		const solverScore = deriveReputation(SOLVER, [result]);
+		expect(solverScore.solutionsAccepted).toBe(1);
 	});
 
 	it('deduplicates source payouts and repeated projections', () => {
@@ -206,13 +208,15 @@ describe('deriveReputation', () => {
 	it('returns flagged when retractions dominate completed history', () => {
 		const completed = completeProjection(1, OTHER, USER, [], []);
 		const score = deriveReputation(USER, [
-			{
-				...completed,
-				authorizedRetractions: [
-					{ id: 'r1', pubkey: USER, type: 'bounty' } as Retraction,
-					{ id: 'r2', pubkey: USER, type: 'bounty' } as Retraction
-				]
-			}
+			completed,
+			projection(2, {
+				bountyAddress: `37300:${USER}:bounty-2`,
+				authorizedRetractions: [{ id: 'r1', pubkey: USER, type: 'bounty' } as Retraction]
+			}),
+			projection(3, {
+				bountyAddress: `37300:${USER}:bounty-3`,
+				authorizedRetractions: [{ id: 'r2', pubkey: USER, type: 'bounty' } as Retraction]
+			})
 		]);
 		expect(score.tier).toBe('flagged');
 		expect(score.bountyRetractions).toBe(2);
@@ -274,5 +278,60 @@ describe('deriveReputation', () => {
 		expect(score.satsEarned).toBe(2100);
 		expect(score.satsReleased).toBe(900);
 		expect(score.recentActivityAt).toBe(300);
+	});
+
+	it('skips incomplete or stale-policy projections', () => {
+		const source = pledge('pledge-1');
+		const incomplete = {
+			...completeProjection(1, OTHER, USER, [source], [payout('payout-1', source)]),
+			financialDataComplete: false
+		};
+		const stalePolicy = {
+			...completeProjection(2, OTHER, USER, [source], [payout('payout-2', source)]),
+			policyVersion: 1
+		};
+		expect(deriveReputation(USER, [incomplete, stalePolicy])).toEqual(deriveReputation(USER, []));
+	});
+
+	it('gates tier promotions on totalCompletions, deduplicates retractions by target, and excludes self-dealing', () => {
+		// 5 completions + 5 retractions must NOT promote to established (totalCompletions = 5 < 10)
+		const completions = Array.from({ length: 5 }, (_, i) =>
+			completeProjection(i, OTHER, USER, [], [])
+		);
+		const retractions = Array.from({ length: 5 }, (_, i) =>
+			projection(100 + i, {
+				authorizedRetractions: [
+					{ id: `r-${i}`, pubkey: USER, type: 'pledge', pledgeEventId: `p-${i}` } as Retraction
+				]
+			})
+		);
+		expect(deriveReputation(USER, [...completions, ...retractions]).tier).toBe('new');
+
+		// Deduplicate bounty retractions by bountyAddress and pledge retractions by pledgeEventId
+		const deduped = deriveReputation(USER, [
+			projection(1, {
+				bountyAddress: `37300:${USER}:same-bounty`,
+				authorizedRetractions: [
+					{ id: 'br1', pubkey: USER, type: 'bounty' } as Retraction,
+					{ id: 'br2', pubkey: USER, type: 'bounty' } as Retraction,
+					{ id: 'pr1', pubkey: USER, type: 'pledge', pledgeEventId: 'pledge-x' } as Retraction,
+					{ id: 'pr2', pubkey: USER, type: 'pledge', pledgeEventId: 'pledge-x' } as Retraction
+				]
+			})
+		]);
+		expect(deduped.bountyRetractions).toBe(1);
+		expect(deduped.pledgeRetractions).toBe(1);
+
+		// Self-dealing (creator === solver and payout.pubkey === payout.solverPubkey) yields zero positive credit
+		const selfPledge = pledge('self-pledge', USER, { amount: 500 });
+		const selfPayout = payout('self-payout', selfPledge, { solverPubkey: USER, amount: 500 });
+		const selfScore = deriveReputation(USER, [
+			completeProjection(1, USER, USER, [selfPledge], [selfPayout])
+		]);
+		expect(selfScore.bountiesCompleted).toBe(0);
+		expect(selfScore.solutionsAccepted).toBe(0);
+		expect(selfScore.pledgesReleased).toBe(0);
+		expect(selfScore.satsEarned).toBe(0);
+		expect(selfScore.satsReleased).toBe(0);
 	});
 });

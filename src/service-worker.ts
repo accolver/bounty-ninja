@@ -15,8 +15,10 @@ import {
 const CACHE_NAME = `bounty-ninja-${version}`;
 const APP_SHELL = '/';
 
+const EXCLUDED_STATIC_ASSETS = new Set(['/_headers', '/_redirects']);
+
 // Files to cache (app shell)
-const ASSETS = [...build, ...files, APP_SHELL];
+const ASSETS = [...build, ...files.filter((file) => !EXCLUDED_STATIC_ASSETS.has(file)), APP_SHELL];
 
 self.addEventListener('install', (event) => {
 	event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
@@ -54,7 +56,9 @@ self.addEventListener('fetch', (event) => {
 	if (event.request.method !== 'GET') return;
 
 	const url = new URL(event.request.url);
-	if (event.request.mode === 'navigate' && url.origin === self.location.origin) {
+	if (url.origin !== self.location.origin) return;
+
+	if (event.request.mode === 'navigate') {
 		event.respondWith(
 			fetch(event.request).catch(async () => {
 				const shell = await caches.match(APP_SHELL);

@@ -15,6 +15,7 @@ export function decodeBountyNaddr(naddr: string) {
 			error(400, `Expected bounty kind ${BOUNTY_KIND}, got ${kind}`);
 		}
 		if (!identifier) error(400, 'Bounty identifier is required');
+		if (identifier.length > 128) error(400, 'Bounty identifier exceeds maximum length');
 		const bountyAddress = `${kind}:${pubkey}:${identifier}`;
 
 		return {

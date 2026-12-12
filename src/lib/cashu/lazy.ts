@@ -30,11 +30,17 @@ export async function getCashu(): Promise<typeof import('@cashu/cashu-ts')> {
 	if (cachedModule) return cachedModule;
 
 	if (!loadingPromise) {
-		loadingPromise = import('@cashu/cashu-ts').then((mod) => {
-			cachedModule = mod;
-			loadingPromise = null;
-			return mod;
-		});
+		loadingPromise = import('@cashu/cashu-ts').then(
+			(mod) => {
+				cachedModule = mod;
+				loadingPromise = null;
+				return mod;
+			},
+			(error) => {
+				loadingPromise = null;
+				throw error;
+			}
+		);
 	}
 
 	return loadingPromise;

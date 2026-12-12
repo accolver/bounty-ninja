@@ -28,6 +28,7 @@ export interface CachedProfile {
 }
 
 const MAX_PROFILES = 500;
+const MAX_BATCH_AUTHORS = 100;
 const FRESH_MS = 15 * 60 * 1000; // 15 min
 
 /** LRU map: pubkey → CachedProfile. Oldest entries evicted when over MAX_PROFILES. */
@@ -37,16 +38,34 @@ const profileMap = new Map<string, CachedProfile>();
 const revalidating = new Set<string>();
 const loadingFromRelays = new Set<string>();
 
+/** Track active subscriptions and generation so clearProfileCache cancels in-flight work */
+let cacheGeneration = 0;
+const activeCleanups = new Set<() => void>();
+
 /** Track in-flight batch loads */
 let batchTimer: ReturnType<typeof setTimeout> | null = null;
 const batchQueue = new Set<string>();
 
 function parseProfileContent(content: string): ProfileContent {
 	try {
-		return JSON.parse(content) as ProfileContent;
+		const parsed: unknown = JSON.parse(content);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			return parsed as ProfileContent;
+		}
+		return {};
 	} catch {
 		return {};
 	}
+}
+
+function shouldReplaceCachedProfile(
+	existing: CachedProfile | undefined,
+	incoming: NostrEvent
+): boolean {
+	if (!existing) return true;
+	if (incoming.created_at > existing.event.created_at) return true;
+	if (incoming.created_at < existing.event.created_at) return false;
+	return incoming.id <= existing.event.id;
 }
 
 function addToLRU(pubkey: string, entry: CachedProfile): void {
@@ -143,6 +162,7 @@ function revalidateProfile(pubkey: string): void {
 	if (revalidating.has(pubkey)) return;
 	revalidating.add(pubkey);
 
+	const generation = cacheGeneration;
 	const filter = { kinds: [0 as number], authors: [pubkey] };
 	const relayUrls = getDefaultRelays();
 	const subs: Subscription[] = [];
@@ -155,13 +175,18 @@ function revalidateProfile(pubkey: string): void {
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('profile'))
 				.subscribe({
 					next: (event: NostrEvent) => {
+						if (generation !== cacheGeneration) return;
+						if (event.kind !== 0 || event.pubkey !== pubkey) return;
+						const existing = profileMap.get(pubkey);
+						if (!shouldReplaceCachedProfile(existing, event)) return;
 						const entry: CachedProfile = {
 							event,
 							parsed: parseProfileContent(event.content),
 							fetchedAt: Date.now()
 						};
 						addToLRU(pubkey, entry);
-					}
+					},
+					error: () => {}
 				});
 			subs.push(sub);
 		} catch {
@@ -169,11 +194,16 @@ function revalidateProfile(pubkey: string): void {
 		}
 	}
 
-	// Clean up after timeout
-	setTimeout(() => {
+	const cleanup = () => {
+		clearTimeout(timer);
+		activeCleanups.delete(cleanup);
 		for (const sub of subs) sub.unsubscribe();
 		revalidating.delete(pubkey);
-	}, 10_000);
+	};
+
+	// Clean up after timeout
+	const timer = setTimeout(cleanup, 10_000);
+	activeCleanups.add(cleanup);
 }
 
 /**
@@ -219,45 +249,57 @@ function executeBatchLoad(pubkeys: string[]): { unsubscribe(): void } {
 		(pubkey) => !loadingFromRelays.has(pubkey) && !revalidating.has(pubkey)
 	);
 	if (needed.length === 0) return { unsubscribe() {} };
+	const neededSet = new Set(needed);
 	for (const pubkey of needed) loadingFromRelays.add(pubkey);
-	const filter = { kinds: [0 as number], authors: needed };
+
+	const generation = cacheGeneration;
 	const relayUrls = getDefaultRelays();
 	const subs: Subscription[] = [];
 
-	for (const url of relayUrls) {
-		try {
-			const sub = pool
-				.relay(url)
-				.subscription(filter)
-				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('profile'))
-				.subscribe({
-					next: (event: NostrEvent) => {
-						const entry: CachedProfile = {
-							event,
-							parsed: parseProfileContent(event.content),
-							fetchedAt: Date.now()
-						};
-						addToLRU(event.pubkey, entry);
-					}
-				});
-			subs.push(sub);
-		} catch {
-			// skip
+	for (let offset = 0; offset < needed.length; offset += MAX_BATCH_AUTHORS) {
+		const chunk = needed.slice(offset, offset + MAX_BATCH_AUTHORS);
+		const filter = { kinds: [0 as number], authors: chunk };
+		for (const url of relayUrls) {
+			try {
+				const sub = pool
+					.relay(url)
+					.subscription(filter)
+					.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('profile'))
+					.subscribe({
+						next: (event: NostrEvent) => {
+							if (generation !== cacheGeneration) return;
+							if (event.kind !== 0 || !neededSet.has(event.pubkey)) return;
+							const existing = profileMap.get(event.pubkey);
+							if (!shouldReplaceCachedProfile(existing, event)) return;
+							const entry: CachedProfile = {
+								event,
+								parsed: parseProfileContent(event.content),
+								fetchedAt: Date.now()
+							};
+							addToLRU(event.pubkey, entry);
+						},
+						error: () => {}
+					});
+				subs.push(sub);
+			} catch {
+				// skip
+			}
 		}
 	}
 
-	// Auto-cleanup after 15s
-	const timer = setTimeout(() => {
+	const cleanup = () => {
+		clearTimeout(timer);
+		activeCleanups.delete(cleanup);
 		for (const sub of subs) sub.unsubscribe();
 		for (const pubkey of needed) loadingFromRelays.delete(pubkey);
-	}, 15_000);
+	};
+
+	// Auto-cleanup after 15s
+	const timer = setTimeout(cleanup, 15_000);
+	activeCleanups.add(cleanup);
 
 	return {
-		unsubscribe() {
-			clearTimeout(timer);
-			for (const sub of subs) sub.unsubscribe();
-			for (const pubkey of needed) loadingFromRelays.delete(pubkey);
-		}
+		unsubscribe: cleanup
 	};
 }
 
@@ -267,15 +309,20 @@ function executeBatchLoad(pubkeys: string[]): { unsubscribe(): void } {
  */
 export async function warmProfileCache(pubkeys: string[]): Promise<void> {
 	if (pubkeys.length === 0) return;
+	const generation = cacheGeneration;
 	await loadCachedEvents([{ kinds: [0], authors: pubkeys }]);
+	if (generation !== cacheGeneration) return;
 	for (const pubkey of pubkeys) {
 		const event = eventStore.getReplaceable(0, pubkey);
-		if (event) {
-			addToLRU(pubkey, {
-				event,
-				parsed: parseProfileContent(event.content),
-				fetchedAt: Date.now()
-			});
+		if (event && event.kind === 0 && event.pubkey === pubkey) {
+			const existing = profileMap.get(pubkey);
+			if (shouldReplaceCachedProfile(existing, event)) {
+				addToLRU(pubkey, {
+					event,
+					parsed: parseProfileContent(event.content),
+					fetchedAt: 0
+				});
+			}
 		}
 	}
 }
@@ -284,6 +331,11 @@ export async function warmProfileCache(pubkeys: string[]): Promise<void> {
  * Clear the in-memory profile cache.
  */
 export function clearProfileCache(): void {
+	cacheGeneration++;
+	for (const cleanup of [...activeCleanups]) {
+		cleanup();
+	}
+	activeCleanups.clear();
 	profileMap.clear();
 	revalidating.clear();
 	loadingFromRelays.clear();

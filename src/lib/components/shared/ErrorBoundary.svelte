@@ -7,6 +7,7 @@
 	import type { Snippet } from 'svelte';
 	import { toastStore } from '$lib/stores/toast.svelte';
 	import { errorMonitor } from '$lib/stores/error-monitor.svelte';
+	import { sanitizeDiagnosticText } from '$lib/diagnostics';
 	import CircleXIcon from '@lucide/svelte/icons/circle-x';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 
@@ -25,9 +26,10 @@
 
 	function handleError(error: unknown, _reset: () => void) {
 		const err = error instanceof Error ? error : new Error(String(error));
+		const safeMessage = sanitizeDiagnosticText(err.message);
 
 		// Notify via toast
-		toastStore.error(`Component error: ${err.message}`);
+		toastStore.error(`Component error: ${safeMessage}`);
 
 		// Capture in error monitor for debugging
 		errorMonitor.capture(err.message, 'boundary', {
@@ -37,8 +39,8 @@
 		// Forward to consumer callback if provided
 		onError?.(err);
 
-		// Log for debugging
-		console.error('[ErrorBoundary]', err);
+		// Log for debugging (sanitized to avoid leaking bearer tokens or identifiers)
+		console.error('[ErrorBoundary]', safeMessage);
 	}
 </script>
 
@@ -61,7 +63,9 @@
 				<div class="flex-1">
 					<p class="text-sm font-medium text-destructive">Something went wrong</p>
 					<p class="mt-1 text-xs text-muted-foreground">
-						{error instanceof Error ? error.message : 'An unexpected error occurred'}
+						{sanitizeDiagnosticText(
+							error instanceof Error ? error.message : 'An unexpected error occurred'
+						)}
 					</p>
 
 					<button

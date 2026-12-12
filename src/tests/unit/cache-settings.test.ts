@@ -28,4 +28,24 @@ describe('cache settings', () => {
 		localStorage.setItem(CACHE_LIMITS_KEY, stored);
 		expect(loadCacheLimits()).toEqual(DEFAULT_CACHE_LIMITS);
 	});
+
+	it('clamps out-of-range and non-finite limits on save', () => {
+		saveCacheLimits({ maxEvents: 50, maxAgeDays: 999 });
+		expect(loadCacheLimits()).toEqual({ maxEvents: 1_000, maxAgeDays: 365 });
+
+		saveCacheLimits({ maxEvents: Number.NaN, maxAgeDays: Number.POSITIVE_INFINITY });
+		expect(loadCacheLimits()).toEqual(DEFAULT_CACHE_LIMITS);
+	});
+
+	it('does not throw when localStorage.setItem throws', () => {
+		const origSet = Storage.prototype.setItem;
+		Storage.prototype.setItem = () => {
+			throw new Error('quota exceeded');
+		};
+		try {
+			expect(() => saveCacheLimits({ maxEvents: 5_000, maxAgeDays: 7 })).not.toThrow();
+		} finally {
+			Storage.prototype.setItem = origSet;
+		}
+	});
 });

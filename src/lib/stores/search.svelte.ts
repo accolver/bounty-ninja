@@ -21,7 +21,7 @@ const SEARCH_RELAY_TIMEOUT = 5_000;
  * Local-first: immediately searches the in-memory EventStore, hydrates verified
  * cached events, then enhances with NIP-50 relay results when they arrive.
  */
-class SearchStore {
+export class SearchStore {
 	#results = $state<BountySummary[]>([]);
 	#loading = $state(false);
 	#error = $state<string | null>(null);
@@ -179,6 +179,11 @@ class SearchStore {
 	destroy(): void {
 		this.clear();
 	}
+}
+
+/** Create an isolated SearchStore instance */
+export function createSearchStore(): SearchStore {
+	return new SearchStore();
 }
 
 /** Singleton search store */

@@ -28,7 +28,7 @@ export function createAllPledgesLoader(): { unsubscribe(): void } {
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[all-pledges-loader] Failed to subscribe to relay:', url, e);
@@ -59,7 +59,7 @@ export function createAllSolutionsLoader(): { unsubscribe(): void } {
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[all-solutions-loader] Failed to subscribe to relay:', url, e);
@@ -90,7 +90,7 @@ export function createAllPayoutsLoader(): { unsubscribe(): void } {
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[all-payouts-loader] Failed to subscribe to relay:', url, e);
@@ -121,7 +121,7 @@ export function createAllRetractionsLoader(): { unsubscribe(): void } {
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[all-retractions-loader] Failed to subscribe to relay:', url, e);
@@ -154,7 +154,7 @@ export function createPledgeLoader(
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[pledge-loader] Failed to subscribe to relay:', url, e);

@@ -9,12 +9,25 @@
 
 	const DISMISSED_KEY = storageKey('how-it-works-dismissed');
 
-	const wasDismissed = browser ? localStorage.getItem(DISMISSED_KEY) === '1' : false;
-	let dismissed = $state(wasDismissed);
+	function readDismissed(): boolean {
+		if (!browser) return false;
+		try {
+			return localStorage.getItem(DISMISSED_KEY) === '1';
+		} catch {
+			return false;
+		}
+	}
+
+	let dismissed = $state(readDismissed());
 
 	function dismiss() {
 		dismissed = true;
-		if (browser) localStorage.setItem(DISMISSED_KEY, '1');
+		if (!browser) return;
+		try {
+			localStorage.setItem(DISMISSED_KEY, '1');
+		} catch {
+			/* ignore storage errors */
+		}
 	}
 </script>
 

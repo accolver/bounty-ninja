@@ -53,10 +53,26 @@ export async function decodeToken(tokenStr: string): Promise<TokenInfo | null> {
 		const { getDecodedToken } = await getCashu();
 		const decoded = getDecodedToken(tokenStr);
 		if (
+			!decoded ||
+			typeof decoded !== 'object' ||
+			typeof decoded.mint !== 'string' ||
+			decoded.mint.length === 0 ||
 			!Array.isArray(decoded.proofs) ||
 			decoded.proofs.length === 0 ||
 			decoded.proofs.length > SECURITY_LIMITS.maxTokenProofs ||
-			decoded.proofs.some((proof) => !Number.isSafeInteger(proof.amount) || proof.amount <= 0)
+			decoded.proofs.some(
+				(proof) =>
+					!proof ||
+					typeof proof !== 'object' ||
+					typeof proof.id !== 'string' ||
+					proof.id.length === 0 ||
+					typeof proof.secret !== 'string' ||
+					proof.secret.length === 0 ||
+					typeof proof.C !== 'string' ||
+					proof.C.length === 0 ||
+					!Number.isSafeInteger(proof.amount) ||
+					proof.amount <= 0
+			)
 		) {
 			return null;
 		}
@@ -141,6 +157,10 @@ export async function validateAntiSpamFee(
 	tokenStr: string,
 	requiredFee: number
 ): Promise<AntiSpamFeeValidation> {
+	if (!Number.isFinite(requiredFee)) {
+		return { valid: false, error: 'Invalid anti-spam fee requirement' };
+	}
+
 	// No fee required — always valid
 	if (requiredFee <= 0) {
 		return { valid: true };
@@ -165,6 +185,14 @@ export async function validateAntiSpamFee(
 	const info = await decodeToken(trimmed);
 	if (!info) {
 		return { valid: false, error: 'Invalid Cashu token — could not decode' };
+	}
+
+	if (info.unit !== 'sat') {
+		return {
+			valid: false,
+			error: 'Anti-spam fee token unit must be sat',
+			tokenInfo: info
+		};
 	}
 
 	// Check amount meets minimum

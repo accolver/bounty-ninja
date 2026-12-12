@@ -17,6 +17,13 @@ describe('service worker repository policy', () => {
 		expect(source).toContain('caches.match(APP_SHELL)');
 	});
 
+	it('excludes Cloudflare Pages control files and skips cross-origin fetch interception', () => {
+		const source = files['/src/service-worker.ts'];
+		expect(source).toContain("'/_headers'");
+		expect(source).toContain("'/_redirects'");
+		expect(source).toContain('if (url.origin !== self.location.origin) return;');
+	});
+
 	it('activates updates only through the compatibility message protocol', () => {
 		const source = files['/src/service-worker.ts'];
 		expect(source).toContain("message?.type === 'ACTIVATE_UPDATE'");

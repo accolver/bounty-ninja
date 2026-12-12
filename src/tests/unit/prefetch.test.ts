@@ -23,6 +23,7 @@ vi.mock('$lib/utils/env', () => ({
 }));
 
 import { prefetch, prefetchProfiles, clearPrefetchState } from '$lib/nostr/prefetch';
+import { loadCachedEvents } from '$lib/nostr/cache';
 import { loadProfile, batchLoadProfiles } from '$lib/nostr/profile-cache';
 
 describe('prefetch', () => {
@@ -51,6 +52,35 @@ describe('prefetch', () => {
 		prefetch('profile', 'abc');
 		prefetch('profile', 'def');
 		expect(loadProfile).toHaveBeenCalledTimes(2);
+	});
+
+	it('preserves colons in bounty dTag and validates kind and hex pubkey', async () => {
+		const pubkey = 'a'.repeat(64);
+		const addrWithColon = `37300:${pubkey}:org:repo:issue-1`;
+		prefetch('bounty', addrWithColon);
+		await vi.waitFor(() => expect(loadCachedEvents).toHaveBeenCalledTimes(1));
+		expect(loadCachedEvents).toHaveBeenCalledWith([
+			{ kinds: [37300], authors: [pubkey], '#d': ['org:repo:issue-1'] },
+			{ kinds: [7302], '#a': [addrWithColon] },
+			{ kinds: [7301], '#a': [addrWithColon] }
+		]);
+
+		vi.clearAllMocks();
+		// Wrong kind or non-hex pubkey must not load
+		prefetch('bounty', `1:${pubkey}:bad-kind`);
+		prefetch('bounty', '37300:not-a-hex-pubkey:bad-pk');
+		await Promise.resolve();
+		expect(loadCachedEvents).not.toHaveBeenCalled();
+	});
+
+	it('bounds tracked prefetched entries to 500', () => {
+		for (let i = 0; i < 501; i++) {
+			prefetch('profile', `pk-${i}`);
+		}
+		vi.clearAllMocks();
+		// pk-0 was evicted when pk-500 was added, so it can be prefetched again
+		prefetch('profile', 'pk-0');
+		expect(loadProfile).toHaveBeenCalledTimes(1);
 	});
 });
 

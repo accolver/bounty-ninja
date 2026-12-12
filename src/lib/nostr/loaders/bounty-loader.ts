@@ -25,7 +25,7 @@ export function createBountyListLoader(limit?: number): { unsubscribe(): void } 
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[bounty-list-loader] Failed to subscribe to relay:', url, e);
@@ -56,7 +56,7 @@ export function createBountyByAuthorLoader(pubkey: string): { unsubscribe(): voi
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[bounty-author-loader] Failed to subscribe to relay:', url, e);
@@ -87,7 +87,7 @@ export function createBountyLoader(
 					.relay(url)
 					.subscription(filter)
 					.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-					.subscribe()
+					.subscribe({ error: () => {} })
 			);
 		} catch {
 			// Skip unreachable relays.

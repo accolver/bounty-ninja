@@ -382,6 +382,11 @@ describe('manual payment UI claim-ownership fallback', () => {
 		expect(onPledge).toHaveBeenCalledOnce();
 	});
 
+	it('does not render duplicate F2 release banner when there is no winner, operation, or payout', async () => {
+		await renderRelease(false);
+		expect(document.body.textContent).not.toContain(PROOF_CLAIM_UNAVAILABLE_MESSAGE);
+	});
+
 	it('leaves reclaim through the original wallet available under the existing payment gate', async () => {
 		const record = {
 			...saved('release', false),

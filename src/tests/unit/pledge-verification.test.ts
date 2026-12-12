@@ -50,6 +50,7 @@ function input(overrides: Partial<PledgeValidationInput> = {}): PledgeValidation
 		duplicateProofs: new Set(),
 		conditions: [condition],
 		issuanceEvidence: ['valid'],
+		nut11Supported: true,
 		checkedAt: 1_900_000_000,
 		validUntil: 1_900_000_300,
 		...overrides
@@ -198,6 +199,40 @@ describe('validatePledge — current unmocked claim policy', () => {
 		expect(result.status).toBe('invalid');
 		expect(result.reasons).toContain('wrong_bounty');
 	});
+
+	it('fails closed when NUT-11 support is missing or negative and validates proof states completely', () => {
+		for (const nut11Supported of [undefined, false]) {
+			const result = validatePledge(input({ nut11Supported }));
+			expect(result.status).toBe('invalid');
+			expect(result.reasons).toContain('nut11_unsupported');
+		}
+
+		const unknownState = validatePledge(
+			input({
+				proofStates: [{ Y: 'proof-y', state: 'UNKNOWN' as ProofState['state'], witness: null }]
+			})
+		);
+		expect(unknownState.status).toBe('invalid');
+		expect(unknownState.reasons).toContain('proof_state_mismatch');
+		expect(unknownState.proofState).toBe('unavailable');
+
+		const secondProof = { ...proof, secret: 'second', amount: 50 };
+		const firstProof = { ...proof, amount: 50 };
+		const mixed = validatePledge(
+			input({
+				decoded: { ...decoded, proofs: [firstProof, secondProof], amount: 100 },
+				proofStates: [
+					{ Y: 'p1', state: 'UNSPENT', witness: null },
+					{ Y: 'p2', state: 'SPENT', witness: null }
+				],
+				proofIdentities: [IDENTITY, 'https://mint.example#second' as ProofIdentity],
+				conditions: [condition, condition],
+				issuanceEvidence: ['valid', 'valid']
+			})
+		);
+		expect(mixed.status).toBe('invalid');
+		expect(mixed.reasons).toContain('proof_state_mismatch');
+	});
 });
 
 describe('inspectP2PKProof raw NUT-11 syntax', () => {
@@ -251,5 +286,23 @@ describe('inspectP2PKProof raw NUT-11 syntax', () => {
 		await expect(inspectP2PKProof(secret([['critical_future_policy', '1']]))).resolves.toBeNull();
 		await expect(inspectP2PKProof(secret([['refund', `03${'c'.repeat(64)}`]]))).resolves.toBeNull();
 		await expect(inspectP2PKProof(secret([['sigflag', 'SIG_UNKNOWN']]))).resolves.toBeNull();
+	});
+
+	it('rejects case-insensitive duplicate keys across primary, additional, and refund keys', async () => {
+		const upperTarget = TARGET.toUpperCase();
+		await expect(inspectP2PKProof(secret([['pubkeys', upperTarget]]))).resolves.toBeNull();
+		const additional = `03${'c'.repeat(64)}`;
+		await expect(
+			inspectP2PKProof(secret([['pubkeys', additional, additional.toUpperCase()]]))
+		).resolves.toBeNull();
+		const refundKey = `03${'d'.repeat(64)}`;
+		await expect(
+			inspectP2PKProof(
+				secret([
+					['locktime', '1800000000'],
+					['refund', refundKey, refundKey.toUpperCase()]
+				])
+			)
+		).resolves.toBeNull();
 	});
 });

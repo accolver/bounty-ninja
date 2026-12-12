@@ -24,22 +24,35 @@
 
 	/** Reactive profile state updated via RxJS subscription */
 	let profile = $state<{ picture?: string; name?: string; display_name?: string } | null>(null);
+	let imgError = $state(false);
 
 	/** Subscribe to EventStore's replaceable observable for Kind 0 */
 	$effect(() => {
+		const targetPubkey = pubkey;
+		profile = null;
+		imgError = false;
 		let sub: Subscription | undefined;
 
-		sub = eventStore.replaceable(0, pubkey).subscribe((event: NostrEvent | undefined) => {
-			if (event?.content) {
-				try {
-					profile = JSON.parse(event.content) as {
-						picture?: string;
-						name?: string;
-						display_name?: string;
-					};
-				} catch {
+		sub = eventStore.replaceable(0, targetPubkey).subscribe((event: NostrEvent | undefined) => {
+			imgError = false;
+			if (!event?.content) {
+				profile = null;
+				return;
+			}
+			try {
+				const parsed: unknown = JSON.parse(event.content);
+				if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
 					profile = null;
+					return;
 				}
+				const record = parsed as Record<string, unknown>;
+				profile = {
+					picture: typeof record.picture === 'string' ? record.picture : undefined,
+					name: typeof record.name === 'string' ? record.name : undefined,
+					display_name: typeof record.display_name === 'string' ? record.display_name : undefined
+				};
+			} catch {
+				profile = null;
 			}
 		});
 
@@ -72,8 +85,6 @@
 			return pubkey.slice(0, 2).toUpperCase();
 		}
 	});
-
-	let imgError = $state(false);
 
 	function handleImgError() {
 		imgError = true;

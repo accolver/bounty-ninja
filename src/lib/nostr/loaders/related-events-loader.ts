@@ -13,6 +13,15 @@ import {
 	VOTE_KIND
 } from '$lib/bounty/kinds';
 import { getDefaultRelays } from '$lib/utils/env';
+import { normalizeRelayUrl } from '$lib/utils/relay-validation';
+
+function safeNormalizeRelayUrl(url: string): string {
+	try {
+		return normalizeRelayUrl(url);
+	} catch {
+		return url.trim();
+	}
+}
 
 export type { FinancialCoverage } from '../financial-relay';
 export const FINANCIAL_QUERY_TIMEOUT_MS = 10_000;
@@ -29,7 +38,7 @@ function createLoader(
 	let terminal = false;
 	let events = 0;
 	let bytes = 0;
-	const urls = [...new Set(relayUrls)];
+	const urls = [...new Set(relayUrls.map(safeNormalizeRelayUrl))];
 	for (const url of urls) states[url] = { generation: 0, status: 'loading' };
 	const emit = () => {
 		if (!active) return;
@@ -66,16 +75,19 @@ function createLoader(
 	emit();
 	let admissionGeneration: number | undefined;
 	subscriptions.add(
-		ingestionCapacity$.subscribe((capacity) => {
-			// A reset means previously covered evidence was removed. Require a new
-			// loader, even if the reset restores admission headroom.
-			if (
-				capacity.exhausted ||
-				(admissionGeneration !== undefined && admissionGeneration !== capacity.generation)
-			) {
-				stop(urls[0] ?? 'admission', 'truncated');
-			}
-			admissionGeneration = capacity.generation;
+		ingestionCapacity$.subscribe({
+			next: (capacity) => {
+				// A reset means previously covered evidence was removed. Require a new
+				// loader, even if the reset restores admission headroom.
+				if (
+					capacity.exhausted ||
+					(admissionGeneration !== undefined && admissionGeneration !== capacity.generation)
+				) {
+					stop(urls[0] ?? 'admission', 'truncated');
+				}
+				admissionGeneration = capacity.generation;
+			},
+			error: () => {}
 		})
 	);
 	for (const url of urls) {

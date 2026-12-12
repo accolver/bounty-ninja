@@ -1,10 +1,10 @@
 import type { ErrorEntry, ErrorEntryType } from '$lib/stores/error-monitor.svelte';
 
-const HEX_IDENTIFIER_RE = /\b[0-9a-f]{64}\b/gi;
+const HEX_IDENTIFIER_RE = /\b[0-9a-f]{64,128}\b/gi;
 const NOSTR_IDENTIFIER_RE =
 	/\b(?:nsec|npub|note|nevent|nprofile|naddr)1[023456789acdefghjklmnpqrstuvwxyz]+\b/gi;
-const CASHU_TOKEN_RE = /\bcashu[AB][0-9A-Za-z_-]+/g;
-const URL_RE = /\b(?:https?|wss?):\/\/[^\s<>'"`]+/gi;
+const CASHU_TOKEN_RE = /\bcashu[AB][0-9A-Za-z_+/=-]+/g;
+const URL_RE = /\b(?:https?|wss?|bunker|nostrconnect):\/\/[^\s<>'"`]+/gi;
 
 export type RouteCategory =
 	| 'home'

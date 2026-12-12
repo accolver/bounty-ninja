@@ -51,4 +51,10 @@ describe('mergeRelayHints', () => {
 			'wss://configured.example'
 		]);
 	});
+
+	it('rejects ws:// on public hosts even when listed in configured relays', () => {
+		expect(
+			mergeRelayHints(['ws://public.example', 'ws://127.0.0.1:7777', 'wss://safe.example'], [])
+		).toEqual(['ws://127.0.0.1:7777', 'wss://safe.example']);
+	});
 });

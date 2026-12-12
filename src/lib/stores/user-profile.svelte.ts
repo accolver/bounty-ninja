@@ -3,15 +3,6 @@ import type { NostrEvent } from 'nostr-tools';
 import { eventStore } from '$lib/nostr/event-store';
 import { createProfileLoader } from '$lib/nostr/loaders/profile-loader';
 
-/** Shape of the parsed Kind 0 profile metadata content */
-interface ProfileContent {
-	name?: string;
-	display_name?: string;
-	picture?: string;
-	nip05?: string;
-	about?: string;
-}
-
 /**
  * Reactive store for a single user's Kind 0 profile metadata.
  *
@@ -101,6 +92,11 @@ export class UserProfileStore {
 		this.destroy();
 
 		this.#pubkey = pubkey;
+		this.#name = null;
+		this.#displayName = null;
+		this.#picture = null;
+		this.#nip05 = null;
+		this.#about = null;
 		this.#loading = true;
 		this.#error = null;
 
@@ -109,8 +105,14 @@ export class UserProfileStore {
 			next: (event: NostrEvent | undefined) => {
 				if (event) {
 					this.#parseProfileContent(event.content);
+				} else {
+					this.#name = null;
+					this.#displayName = null;
+					this.#picture = null;
+					this.#nip05 = null;
+					this.#about = null;
+					this.#error = null;
 				}
-				// No event yet — properties stay null (except pubkey), which is fine
 				this.#loading = false;
 			},
 			error: (err: unknown) => {
@@ -129,13 +131,18 @@ export class UserProfileStore {
 	 */
 	#parseProfileContent(content: string): void {
 		try {
-			const parsed: ProfileContent = JSON.parse(content);
+			const parsed: unknown = JSON.parse(content);
+			if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+				throw new Error('Expected JSON object');
+			}
+			const record = parsed as Record<string, unknown>;
 
-			this.#name = parsed.name ?? null;
-			this.#displayName = parsed.display_name ?? null;
-			this.#picture = parsed.picture ?? null;
-			this.#nip05 = parsed.nip05 ?? null;
-			this.#about = parsed.about ?? null;
+			this.#name = typeof record.name === 'string' ? record.name : null;
+			this.#displayName = typeof record.display_name === 'string' ? record.display_name : null;
+			this.#picture = typeof record.picture === 'string' ? record.picture : null;
+			this.#nip05 = typeof record.nip05 === 'string' ? record.nip05 : null;
+			this.#about = typeof record.about === 'string' ? record.about : null;
+			this.#error = null;
 		} catch {
 			// Malformed JSON — reset profile fields but don't throw.
 			// pubkey remains set so the UI can still show a fallback.
@@ -148,11 +155,17 @@ export class UserProfileStore {
 		}
 	}
 
-	/** Clean up all subscriptions. Safe to call multiple times. */
+	/** Clean up all subscriptions and reset profile fields. Safe to call multiple times. */
 	destroy(): void {
 		this.#profileSub?.unsubscribe();
 		this.#profileSub = null;
 		this.#relayLoader?.unsubscribe();
 		this.#relayLoader = null;
+		this.#name = null;
+		this.#displayName = null;
+		this.#picture = null;
+		this.#nip05 = null;
+		this.#about = null;
+		this.#error = null;
 	}
 }

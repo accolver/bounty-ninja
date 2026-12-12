@@ -5,6 +5,7 @@ import {
 } from '$lib/service-worker-update';
 import {
 	SERVICE_WORKER_UPDATE_PROTOCOL_VERSION,
+	supportsPendingPaymentSchemas,
 	type ServiceWorkerUpdateMetadata
 } from '$lib/service-worker-protocol';
 
@@ -61,5 +62,17 @@ describe('service worker payment compatibility', () => {
 			activateCompatibleServiceWorkerUpdate(worker, [{ schemaVersion: 4 }], metadata)
 		).toThrow('cannot safely read pending payment recovery records');
 		expect(worker.postMessage).toHaveBeenCalledTimes(1);
+	});
+
+	it('fails closed without throwing on malformed schemas or metadata', () => {
+		expect(supportsPendingPaymentSchemas(null as unknown as number[], metadata)).toBe(false);
+		expect(supportsPendingPaymentSchemas(undefined as unknown as number[], metadata)).toBe(false);
+		expect(supportsPendingPaymentSchemas('1' as unknown as number[], metadata)).toBe(false);
+		expect(supportsPendingPaymentSchemas([1], null as unknown as ServiceWorkerUpdateMetadata)).toBe(
+			false
+		);
+		expect(
+			supportsPendingPaymentSchemas([1], undefined as unknown as ServiceWorkerUpdateMetadata)
+		).toBe(false);
 	});
 });

@@ -91,16 +91,20 @@ import {
 	clearBunkerSigner,
 	getBunkerSigner,
 	getEventFactory,
-	resetEventFactory
+	resetEventFactory,
+	signerState,
+	SignerUnavailableError
 } from '$lib/nostr/signer.svelte';
 
 // Access the mock instance for assertions
 const mockInstance = (NostrConnectSigner as any)._instance;
 
 describe('NIP-46 bunker login', () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		vi.clearAllMocks();
 		localStorageMock.clear();
+		await clearBunkerSigner(true);
+		signerState.clearReady();
 		resetEventFactory();
 	});
 
@@ -204,8 +208,9 @@ describe('NIP-46 bunker login', () => {
 	});
 
 	describe('signer management', () => {
-		it('setBunkerSigner enables getEventFactory to use it', () => {
+		it('setBunkerSigner enables getEventFactory to use it when method is bunker', () => {
 			setBunkerSigner(mockInstance as any);
+			signerState.setReady('a'.repeat(64), 'bunker');
 			resetEventFactory();
 			const factory = getEventFactory();
 			expect(factory).toBeDefined();
@@ -224,12 +229,37 @@ describe('NIP-46 bunker login', () => {
 			expect(getBunkerSigner()).toBeNull();
 		});
 
-		it('bunker signer takes priority over NIP-07', () => {
+		it('enforces signerState.method in getEventFactory', () => {
 			(globalThis as any).window = { nostr: { getPublicKey: vi.fn() }, addEventListener: vi.fn() };
 			setBunkerSigner(mockInstance as any);
 			resetEventFactory();
-			// Should not throw — bunker signer is used, not NIP-07
+
+			// method === null must throw even when signers exist
+			expect(() => getEventFactory()).toThrow(SignerUnavailableError);
+
+			// method === 'bunker' uses bunker signer even when window.nostr exists
+			signerState.setReady('a'.repeat(64), 'bunker');
 			expect(() => getEventFactory()).not.toThrow();
+
+			// method === 'nip07' requires window.nostr
+			signerState.setReady('a'.repeat(64), 'nip07');
+			resetEventFactory();
+			expect(() => getEventFactory()).not.toThrow();
+
+			(globalThis as any).window = { nostr: undefined, addEventListener: vi.fn() };
+			resetEventFactory();
+			expect(() => getEventFactory()).toThrow(SignerUnavailableError);
+		});
+
+		it('recheck resets available to false before re-detecting', () => {
+			(globalThis as any).window = { nostr: { getPublicKey: vi.fn() }, addEventListener: vi.fn() };
+			signerState.recheck();
+			expect(signerState.available).toBe(true);
+
+			(globalThis as any).window = { nostr: undefined, addEventListener: vi.fn() };
+			signerState.recheck();
+			expect(signerState.available).toBe(false);
+			signerState.destroy();
 		});
 	});
 });

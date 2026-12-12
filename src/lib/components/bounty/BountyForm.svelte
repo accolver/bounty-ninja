@@ -7,6 +7,7 @@
 	import { accountState } from '$lib/nostr/account.svelte';
 	import { toastStore } from '$lib/stores/toast.svelte';
 	import { getMinSubmissionFee, getMaxSubmissionFee, getMaxDeadlineDays } from '$lib/utils/env';
+	import { normalizePublicHttpsUrl } from '$lib/utils/network-policy';
 	import { rateLimiter } from '$lib/nostr/rate-limiter';
 	import { connectivity } from '$lib/stores/connectivity.svelte';
 	import { suggestTags, getPopularTags } from '$lib/bounty/auto-tagger';
@@ -150,6 +151,10 @@
 	const feeValid = $derived(
 		submissionFee === 0 || (submissionFee >= minFee && submissionFee <= maxFee)
 	);
+	const normalizedMintUrl = $derived(
+		mintUrl.trim() === '' ? '' : normalizePublicHttpsUrl(mintUrl.trim())
+	);
+	const mintValid = $derived(mintUrl.trim() === '' || normalizedMintUrl !== null);
 
 	const isValid = $derived(
 		titleValid &&
@@ -159,6 +164,7 @@
 			rewardValid &&
 			deadlineValid &&
 			feeValid &&
+			mintValid &&
 			!submitting &&
 			!isRateLimited &&
 			connectivity.online
@@ -190,6 +196,43 @@
 	}
 
 	function handleTagKeydown(e: KeyboardEvent) {
+		if (showAutocomplete && autocompleteResults.length > 0) {
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				activeAutocompleteIndex =
+					activeAutocompleteIndex >= autocompleteResults.length - 1
+						? 0
+						: activeAutocompleteIndex + 1;
+				return;
+			}
+			if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				activeAutocompleteIndex =
+					activeAutocompleteIndex <= 0
+						? autocompleteResults.length - 1
+						: activeAutocompleteIndex - 1;
+				return;
+			}
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				showAutocomplete = false;
+				activeAutocompleteIndex = -1;
+				return;
+			}
+			if (e.key === 'Enter' && activeAutocompleteIndex >= 0) {
+				const selected = autocompleteResults[activeAutocompleteIndex];
+				if (selected) {
+					e.preventDefault();
+					selectAutocomplete(selected.tag);
+					return;
+				}
+			}
+		} else if (e.key === 'Escape' && showAutocomplete) {
+			e.preventDefault();
+			showAutocomplete = false;
+			activeAutocompleteIndex = -1;
+			return;
+		}
 		if (e.key === 'Enter' || e.key === ',') {
 			e.preventDefault();
 			addTagsFromInput();
@@ -220,11 +263,19 @@
 	});
 
 	let showAutocomplete = $state(false);
+	let activeAutocompleteIndex = $state(-1);
+
+	$effect(() => {
+		void autocompleteResults;
+		void showAutocomplete;
+		activeAutocompleteIndex = -1;
+	});
 
 	function selectAutocomplete(tag: string) {
 		addTag(tag);
 		tagInput = '';
 		showAutocomplete = false;
+		activeAutocompleteIndex = -1;
 	}
 
 	// ── d-tag generation ────────────────────────────────────────
@@ -266,7 +317,7 @@
 				rewardAmount,
 				tags: tags.length > 0 ? tags : undefined,
 				deadline: deadlineUnix,
-				mintUrl: mintUrl.trim() || undefined
+				mintUrl: normalizedMintUrl || undefined
 			});
 
 			const { broadcast } = await publishEvent(template);
@@ -568,6 +619,9 @@
 						aria-expanded={showAutocomplete && autocompleteResults.length > 0}
 						aria-controls="tag-autocomplete-list"
 						aria-autocomplete="list"
+						aria-activedescendant={activeAutocompleteIndex >= 0
+							? `tag-option-${activeAutocompleteIndex}`
+							: undefined}
 					/>
 					<button
 						type="button"
@@ -585,16 +639,24 @@
 						role="listbox"
 						aria-label="Popular tags"
 					>
-						{#each autocompleteResults as result (result.tag)}
-							<li role="option" aria-selected="false">
-								<button
-									type="button"
-									class="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-sm text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
-									onmousedown={() => selectAutocomplete(result.tag)}
-								>
-									<span>{result.tag}</span>
-									<span class="text-xs text-muted-foreground">{result.count} bounties</span>
-								</button>
+						{#each autocompleteResults as result, i (result.tag)}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<li
+								id="tag-option-{i}"
+								role="option"
+								aria-selected={i === activeAutocompleteIndex}
+								class="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-sm text-foreground transition-colors hover:bg-muted {i ===
+								activeAutocompleteIndex
+									? 'bg-muted'
+									: ''}"
+								onmousedown={(e) => {
+									e.preventDefault();
+									selectAutocomplete(result.tag);
+								}}
+								onclick={() => selectAutocomplete(result.tag)}
+							>
+								<span>{result.tag}</span>
+								<span class="text-xs text-muted-foreground">{result.count} bounties</span>
 							</li>
 						{/each}
 					</ul>
@@ -610,6 +672,7 @@
 	<button
 		type="button"
 		onclick={() => (showAdvanced = !showAdvanced)}
+		aria-expanded={showAdvanced}
 		class="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
 	>
 		<span class="transition-transform {showAdvanced ? 'rotate-90' : ''}" aria-hidden="true">▸</span>
@@ -676,9 +739,18 @@
 					type="url"
 					bind:value={mintUrl}
 					placeholder={config.payments.defaultMint}
+					aria-invalid={mintUrl.trim().length > 0 && !mintValid}
+					aria-describedby="bounty-mint-error bounty-mint-help"
 					class="w-full rounded-md border border-border bg-input dark:bg-input/30 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-ring focus:ring-offset-1 focus:ring-offset-background focus:outline-none"
 				/>
-				<p class="text-xs text-muted-foreground">Leave blank to use the default mint.</p>
+				{#if mintUrl.trim().length > 0 && !mintValid}
+					<p id="bounty-mint-error" class="text-xs text-destructive" role="alert">
+						Mint URL must be a valid public https:// URL.
+					</p>
+				{/if}
+				<p id="bounty-mint-help" class="text-xs text-muted-foreground">
+					Leave blank to use the default mint.
+				</p>
 			</div>
 		</div>
 	{/if}
@@ -735,6 +807,8 @@
 					Deadline cannot exceed {maxDeadlineDays} days.
 				{:else if !feeValid}
 					Fee must be {minFee}–{maxFee} sats.
+				{:else if !mintValid}
+					Mint URL must be a valid public https:// URL.
 				{:else if isRateLimited}
 					Please wait {rateLimitRemaining}s before creating another bounty.
 				{/if}

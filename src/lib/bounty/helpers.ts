@@ -11,7 +11,7 @@ import type {
 } from './types';
 import { deriveBountyStatus } from './state-machine';
 import { tallyVotes } from './voting';
-import { PAYOUT_SOURCE_MARKER } from './kinds';
+import { BOUNTY_KIND, PAYOUT_SOURCE_MARKER } from './kinds';
 import { validateEventTags } from '$lib/nostr/tag-validator';
 import { getTagValue, getTagValues } from '$lib/nostr/nostr-tags';
 
@@ -246,6 +246,9 @@ export function parseRetraction(event: NostrEvent): Retraction | null {
  * Returns null if the event is missing required tags.
  */
 export function parseReputationEvent(event: NostrEvent): ReputationEvent | null {
+	const tagResult = validateEventTags(event);
+	if (!tagResult.valid) return null;
+
 	const offenderPubkey = getTagValue(event, 'p');
 	if (!offenderPubkey) return null;
 
@@ -286,11 +289,18 @@ export function parseBountyDetail(
 ): BountyDetail | null {
 	const summary = parseBountySummary(event);
 	if (!summary) return null;
+	const bountyAddress = `${BOUNTY_KIND}:${event.pubkey}:${summary.dTag}`;
 
-	// Filter out invalid events (tag validation failures return null)
-	const pledges = pledgeEvents.map(parsePledge).filter((p): p is Pledge => p !== null);
-	const solutions = solutionEvents.map(parseSolution).filter((s): s is Solution => s !== null);
-	const votes = voteEvents.map(parseVote).filter((v): v is Vote => v !== null);
+	// Filter out invalid events (tag validation failures return null) and mismatched addresses
+	const pledges = pledgeEvents
+		.map(parsePledge)
+		.filter((p): p is Pledge => p !== null && p.bountyAddress === bountyAddress);
+	const solutions = solutionEvents
+		.map(parseSolution)
+		.filter((s): s is Solution => s !== null && s.bountyAddress === bountyAddress);
+	const votes = voteEvents
+		.map(parseVote)
+		.filter((v): v is Vote => v !== null && v.bountyAddress === bountyAddress);
 
 	// Extract pledger pubkeys for payout/retraction authorization
 	const pledgerPubkeys = pledges.map((p) => p.pubkey);
@@ -299,12 +309,12 @@ export function parseBountyDetail(
 	// Validate payouts — pubkey must be a pledger for this bounty
 	const payouts = payoutEvents
 		.map((e) => parsePayout(e, pledgerPubkeys))
-		.filter((p): p is Payout => p !== null);
+		.filter((p): p is Payout => p !== null && p.bountyAddress === bountyAddress);
 
 	// Validate retractions — bounty creator cancels bounty; pledger withdraws own pledge
 	const authorizedRetractionEvents = retractionEvents.filter((retractionEvent) => {
 		const retraction = parseRetraction(retractionEvent);
-		if (!retraction) return false;
+		if (!retraction || retraction.taskAddress !== bountyAddress) return false;
 		if (retraction.type === 'bounty') return retraction.pubkey === event.pubkey;
 		if (!retraction.pledgeEventId) return false;
 		return pledgePubkeysById.get(retraction.pledgeEventId) === retraction.pubkey;
@@ -338,9 +348,9 @@ export function parseBountyDetail(
 
 	const status = deriveBountyStatus(
 		event,
-		pledgeEvents,
-		solutionEvents,
-		payoutEvents,
+		pledges.map((p) => p.event),
+		solutions.map((s) => s.event),
+		payouts.map((p) => p.event),
 		deleteEvents,
 		undefined,
 		hasConsensus,

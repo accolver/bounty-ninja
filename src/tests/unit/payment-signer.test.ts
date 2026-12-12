@@ -93,4 +93,41 @@ describe('requestP2PKSignatures', () => {
 			})
 		).rejects.toThrow('User rejected payment authorization');
 	});
+
+	it('rejects in-place proof mutation, non-array responses, and empty witnesses', async () => {
+		const source = [proof('a')];
+		const mutatingSigner = signer(
+			vi.fn(async ({ proofs }) => {
+				const mutable = proofs as Proof[];
+				mutable[0].amount = 999;
+				mutable[0].witness = { signatures: ['sig'] };
+				return mutable;
+			})
+		);
+		await expect(
+			requestP2PKSignatures(mutatingSigner, {
+				mintUrl: 'https://mint.example',
+				proofs: source,
+				purpose: 'release'
+			})
+		).rejects.toBeInstanceOf(PaymentSigningError);
+
+		await expect(
+			requestP2PKSignatures(signer(vi.fn(async () => null as unknown as Proof[])), {
+				mintUrl: 'https://mint.example',
+				proofs: source,
+				purpose: 'release'
+			})
+		).rejects.toBeInstanceOf(PaymentSigningError);
+
+		for (const witness of ['', '   ', null as unknown as string]) {
+			await expect(
+				requestP2PKSignatures(signer(vi.fn(async ({ proofs }) => [{ ...proofs[0], witness }])), {
+					mintUrl: 'https://mint.example',
+					proofs: source,
+					purpose: 'release'
+				})
+			).rejects.toBeInstanceOf(PaymentSigningError);
+		}
+	});
 });

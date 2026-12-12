@@ -1,5 +1,5 @@
 import type { NostrEvent, Filter } from 'nostr-tools';
-import type { Subscription } from 'rxjs';
+import { tap, type Subscription } from 'rxjs';
 import { eventStore } from './event-store';
 import { loadCachedEvents } from './cache';
 import { pool } from './relay-pool';
@@ -42,6 +42,7 @@ export class CachedQuery {
 	#filterHash: string;
 	#relaySubs: Subscription[] = [];
 	#relayTimer: ReturnType<typeof setTimeout> | null = null;
+	#debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	#destroyed = false;
 
 	constructor(options: CachedQueryOptions) {
@@ -99,7 +100,9 @@ export class CachedQuery {
 
 	#subscribeRelays(): void {
 		if (this.#destroyed) return;
+		this.#cleanupRelays();
 
+		let relayResponded = false;
 		const relayUrls = getDefaultRelays();
 
 		for (const url of relayUrls) {
@@ -107,13 +110,25 @@ export class CachedQuery {
 				const sub = pool
 					.relay(url)
 					.subscription(this.#filters)
-					.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
+					.pipe(
+						tap((message) => {
+							if (message === 'EOSE') relayResponded = true;
+						}),
+						onlyEvents(),
+						onlyValidEvents(),
+						ingestEventsFrom('relay')
+					)
 					.subscribe({
 						next: () => {
+							relayResponded = true;
 							if (!this.#destroyed) {
 								this.events = eventStore.getByFilters(this.#filters);
 								this.fromCache = false;
 							}
+						},
+						error: () => {},
+						complete: () => {
+							relayResponded = true;
 						}
 					});
 				this.#relaySubs.push(sub);
@@ -127,15 +142,20 @@ export class CachedQuery {
 			this.#cleanupRelays();
 			if (!this.#destroyed) {
 				this.loading = false;
-				recordQueryFetch(this.#filterHash, this.events.length);
+				if (relayResponded) {
+					recordQueryFetch(this.#filterHash, this.events.length);
+				}
 			}
 		}, 10_000);
 
 		// Also mark as not loading after first batch of events (500ms debounce)
-		setTimeout(() => {
+		this.#debounceTimer = setTimeout(() => {
+			this.#debounceTimer = null;
 			if (!this.#destroyed && this.events.length > 0) {
 				this.loading = false;
-				recordQueryFetch(this.#filterHash, this.events.length);
+				if (relayResponded) {
+					recordQueryFetch(this.#filterHash, this.events.length);
+				}
 			}
 		}, 500);
 	}
@@ -157,6 +177,10 @@ export class CachedQuery {
 		if (this.#relayTimer) {
 			clearTimeout(this.#relayTimer);
 			this.#relayTimer = null;
+		}
+		if (this.#debounceTimer) {
+			clearTimeout(this.#debounceTimer);
+			this.#debounceTimer = null;
 		}
 	}
 

@@ -1,4 +1,12 @@
-import { BOUNTY_KIND, SOLUTION_KIND, PLEDGE_KIND, VOTE_KIND, PAYOUT_KIND } from '$lib/bounty/kinds';
+import {
+	BOUNTY_KIND,
+	SOLUTION_KIND,
+	PLEDGE_KIND,
+	VOTE_KIND,
+	PAYOUT_KIND,
+	RETRACTION_KIND,
+	REPUTATION_KIND
+} from '$lib/bounty/kinds';
 
 /**
  * Result of a rate limit check.
@@ -16,8 +24,13 @@ const DEFAULT_COOLDOWNS: Record<number, number> = {
 	[SOLUTION_KIND]: 60_000, // 60s — submitting a solution
 	[PLEDGE_KIND]: 10_000, // 10s — pledging funds
 	[VOTE_KIND]: 5_000, // 5s — casting a vote
-	[PAYOUT_KIND]: 60_000 // 60s — recording a payout
+	[PAYOUT_KIND]: 60_000, // 60s — recording a payout
+	[RETRACTION_KIND]: 30_000, // 30s — retracting a bounty or pledge
+	[REPUTATION_KIND]: 30_000 // 30s — publishing a reputation attestation
 };
+
+/** Maximum tracked rate-limit keys retained in memory */
+const MAX_TRACKED_KEYS = 500;
 
 /** Reduced cooldown for updating an existing replaceable event */
 const REPLACEABLE_UPDATE_COOLDOWN = 10_000;
@@ -65,7 +78,13 @@ export class RateLimiter {
 	 */
 	recordPublish(kind: number, dTag?: string): void {
 		const key = this.#makeKey(kind, dTag);
+		this.#lastPublish.delete(key);
 		this.#lastPublish.set(key, Date.now());
+		while (this.#lastPublish.size > MAX_TRACKED_KEYS) {
+			const oldest = this.#lastPublish.keys().next().value;
+			if (oldest === undefined) break;
+			this.#lastPublish.delete(oldest);
+		}
 	}
 
 	/**

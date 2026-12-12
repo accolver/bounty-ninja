@@ -55,6 +55,26 @@ describe('getCashu', () => {
 		expect(a).toBe(b);
 		expect(b).toBe(c);
 	});
+
+	it('clears loadingPromise on rejection so subsequent calls can retry and succeed', async () => {
+		vi.resetModules();
+		vi.doMock('@cashu/cashu-ts', async () => {
+			throw new Error('transient chunk load error');
+		});
+		const freshLazy = await import('$lib/cashu/lazy');
+		try {
+			await expect(freshLazy.getCashu()).rejects.toThrow();
+			expect(freshLazy.isCashuLoaded()).toBe(false);
+
+			vi.doMock('@cashu/cashu-ts', () => fakeCashuModule);
+			vi.resetModules();
+			const mod = await freshLazy.getCashu();
+			expect(mod.Mint).toBeDefined();
+			expect(freshLazy.isCashuLoaded()).toBe(true);
+		} finally {
+			vi.doMock('@cashu/cashu-ts', () => fakeCashuModule);
+		}
+	});
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -43,10 +43,26 @@ function load(): CacheMetaStore {
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
 		if (raw) {
-			return JSON.parse(raw) as CacheMetaStore;
+			const parsed: unknown = JSON.parse(raw);
+			if (
+				parsed &&
+				typeof parsed === 'object' &&
+				!Array.isArray(parsed) &&
+				'queries' in parsed &&
+				parsed.queries &&
+				typeof parsed.queries === 'object' &&
+				!Array.isArray(parsed.queries)
+			) {
+				const version =
+					'version' in parsed && typeof parsed.version === 'number' ? parsed.version : 1;
+				return {
+					queries: parsed.queries as Record<string, QueryMeta>,
+					version
+				};
+			}
 		}
 	} catch {
-		// corrupted
+		// corrupted or localStorage unavailable
 	}
 	return { queries: {}, version: 1 };
 }
@@ -57,7 +73,11 @@ function save(store: CacheMetaStore): void {
 	} catch {
 		// quota exceeded — clear old entries
 		store.queries = {};
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+		try {
+			localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+		} catch {
+			// localStorage unavailable or still over quota
+		}
 	}
 }
 
@@ -73,7 +93,9 @@ export function recordQueryFetch(filterHash: string, eventCount: number): void {
 	// Prune old entries (keep max 200)
 	const keys = Object.keys(store.queries);
 	if (keys.length > 200) {
-		const sorted = keys.sort((a, b) => store.queries[a].lastFetched - store.queries[b].lastFetched);
+		const sorted = keys.sort(
+			(a, b) => (store.queries[a]?.lastFetched ?? 0) - (store.queries[b]?.lastFetched ?? 0)
+		);
 		for (const key of sorted.slice(0, keys.length - 200)) {
 			delete store.queries[key];
 		}
@@ -86,7 +108,16 @@ export function recordQueryFetch(filterHash: string, eventCount: number): void {
  */
 export function getQueryMeta(filterHash: string): QueryMeta | null {
 	const store = load();
-	return store.queries[filterHash] ?? null;
+	const meta = store.queries[filterHash];
+	if (
+		!meta ||
+		typeof meta !== 'object' ||
+		typeof meta.lastFetched !== 'number' ||
+		typeof meta.eventCount !== 'number'
+	) {
+		return null;
+	}
+	return meta;
 }
 
 /**
@@ -102,7 +133,11 @@ export function isQueryFresh(filterHash: string, maxAgeMs: number): boolean {
  * Clear all query metadata.
  */
 export function clearCacheMeta(): void {
-	localStorage.removeItem(STORAGE_KEY);
+	try {
+		localStorage.removeItem(STORAGE_KEY);
+	} catch {
+		// localStorage may be unavailable
+	}
 }
 
 /** Freshness thresholds in milliseconds */

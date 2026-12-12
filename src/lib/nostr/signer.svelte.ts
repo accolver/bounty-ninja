@@ -1,5 +1,5 @@
 // SECURITY: This file handles private key material. Never persist or log nsec values.
-import { verifyEvent, type EventTemplate, type NostrEvent } from 'nostr-tools';
+import type { EventTemplate, NostrEvent } from 'nostr-tools';
 import { EventFactory } from 'applesauce-core/event-factory';
 import { ExtensionSigner, NostrConnectSigner } from 'applesauce-signers';
 import {
@@ -9,6 +9,7 @@ import {
 	CLIENT_TAG
 } from '$lib/utils/constants';
 import { ingestEvent } from './event-ingestion';
+import { validateIncomingEvent } from './event-validator';
 import { broadcastEvent } from './publish';
 import type { BroadcastResult } from './publish';
 
@@ -95,9 +96,15 @@ export function getBunkerSigner(): NostrConnectSigner | null {
  * @throws {SignerUnavailableError} if no signer is available
  */
 export function getEventFactory(): EventFactory {
-	if (factoryInstance) return factoryInstance;
+	if (signerState.method === null) {
+		throw new SignerUnavailableError();
+	}
 
-	if (bunkerSignerInstance) {
+	if (signerState.method === 'bunker') {
+		if (!bunkerSignerInstance) {
+			throw new SignerUnavailableError();
+		}
+		if (factoryInstance) return factoryInstance;
 		factoryInstance = new EventFactory({
 			signer: bunkerSignerInstance,
 			client: { name: CLIENT_TAG }
@@ -108,6 +115,7 @@ export function getEventFactory(): EventFactory {
 	if (typeof window === 'undefined' || !window.nostr) {
 		throw new SignerUnavailableError();
 	}
+	if (factoryInstance) return factoryInstance;
 
 	const signer = new ExtensionSigner();
 	factoryInstance = new EventFactory({
@@ -147,18 +155,57 @@ export async function publishEvent(template: EventTemplate): Promise<PublishResu
 	return { event: signedEvent, broadcast };
 }
 
+function tagsMatch(actual: string[][], expected: string[][]): boolean {
+	if (actual.length !== expected.length) return false;
+	for (let i = 0; i < expected.length; i++) {
+		const actualTag = actual[i];
+		const expectedTag = expected[i];
+		if (!actualTag || actualTag.length !== expectedTag.length) return false;
+		for (let j = 0; j < expectedTag.length; j++) {
+			if (actualTag[j] !== expectedTag[j]) return false;
+		}
+	}
+	return true;
+}
+
 /** Sign without publishing so payment journals can persist the exact event first. */
 export async function signEventTemplate(template: EventTemplate): Promise<NostrEvent> {
 	if (!signerState.ready || !signerState.pubkey) throw new SignerUnavailableError();
 	const factory = getEventFactory();
 
+	const hasClientTag = template.tags.some((tag) => tag[0] === 'client');
+	const expectedTags: string[][] = hasClientTag
+		? template.tags.map((tag) => [...tag])
+		: [...template.tags.map((tag) => [...tag]), ['client', CLIENT_TAG]];
+	const templateToSign: EventTemplate = {
+		...template,
+		tags: expectedTags
+	};
+
 	// Sign with timeout guard
-	const signedEvent = await signWithTimeout(factory, template, SIGNER_TIMEOUT_MS);
-	if (signedEvent.pubkey.toLowerCase() !== signerState.pubkey) {
+	const signedEvent = await signWithTimeout(factory, templateToSign, SIGNER_TIMEOUT_MS);
+	if (
+		typeof signedEvent?.pubkey !== 'string' ||
+		signedEvent.pubkey.toLowerCase() !== signerState.pubkey
+	) {
 		const expected = signerState.pubkey;
+		const actual = typeof signedEvent?.pubkey === 'string' ? signedEvent.pubkey : 'unknown';
 		signerState.clearReady();
 		resetEventFactory();
-		throw new SignerAccountMismatchError(expected, signedEvent.pubkey);
+		throw new SignerAccountMismatchError(expected, actual);
+	}
+
+	// Trust boundary: NIP-07/NIP-46 signers are external. Validate signature, structure, and payload fidelity.
+	const validation = validateIncomingEvent(signedEvent);
+	if (!validation.valid) {
+		throw new Error('Signer returned an invalid Nostr event');
+	}
+	if (
+		validation.event.kind !== templateToSign.kind ||
+		validation.event.content !== templateToSign.content ||
+		!tagsMatch(validation.event.tags, expectedTags)
+	) {
+		throw new Error('Signer returned a modified Nostr event');
 	}
 
 	return signedEvent;
@@ -171,25 +218,17 @@ export async function publishSignedEvent(signedEvent: NostrEvent): Promise<Broad
 		throw new SignerAccountMismatchError(signerState.pubkey, signedEvent.pubkey);
 	}
 
-	// Trust boundary: NIP-07/NIP-46 signers are external. Re-verify before local persistence.
-	if (!verifyEvent(signedEvent)) {
+	// Trust boundary: NIP-07/NIP-46 signers are external. Re-verify before broadcast or persistence.
+	const validation = validateIncomingEvent(signedEvent);
+	if (!validation.valid) {
 		throw new Error('Signer returned an invalid Nostr event');
 	}
 
-	// Optimistic insert — event appears in UI immediately
-	if (!ingestEvent(signedEvent, 'local')) {
-		throw new Error('Signed event failed local validation');
-	}
-
-	// Broadcast to relays
+	// Broadcast to relays FIRST — only ingest locally when at least one relay accepts.
 	let broadcast: BroadcastResult;
 	try {
 		broadcast = await broadcastEvent(signedEvent);
 	} catch (err) {
-		// All relays rejected — log but don't remove from store.
-		// The EventStore doesn't distinguish local-only events, and removing
-		// would cause a jarring UX flash. The event will be retried or
-		// naturally expire from the store on next prune.
 		const message = err instanceof Error ? err.message : String(err);
 		console.error(`[publishEvent] Broadcast failed for event ${signedEvent.id}: ${message}`);
 
@@ -201,6 +240,10 @@ export async function publishSignedEvent(signedEvent: NostrEvent): Promise<Broad
 			results: [],
 			failures: []
 		};
+	}
+
+	if (broadcast.success) {
+		ingestEvent(signedEvent, 'local');
 	}
 
 	return broadcast;
@@ -290,10 +333,15 @@ class SignerState {
 
 	/** Force a re-check for the NIP-07 extension */
 	recheck(): void {
+		this.available = false;
 		this.retryCount = 0;
 		this.checking = true;
 		this.stopPolling();
-		this.detect();
+		if (typeof window !== 'undefined') {
+			this.detect();
+		} else {
+			this.checking = false;
+		}
 	}
 
 	setReady(pubkey: string, method: 'nip07' | 'bunker'): void {

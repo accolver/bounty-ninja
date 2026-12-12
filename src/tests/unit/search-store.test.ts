@@ -331,4 +331,30 @@ describe('SearchStore', () => {
 		expect(searchStore.loading).toBe(false);
 		expect(searchStore.query).toBe('');
 	});
+
+	it('createSearchStore() creates an isolated instance independent of searchStore', () => {
+		mockRelay.mockImplementation(() => {
+			throw new Error('Connection failed');
+		});
+		const events$ = new BehaviorSubject<NostrEvent[]>([
+			makeBountyEvent('Cashu Wallet'),
+			makeBountyEvent('Nostr Relay')
+		]);
+		mockTimeline.mockReturnValue(events$);
+
+		const { searchStore, createSearchStore } = SearchStoreModule;
+		const dialogStore = createSearchStore();
+
+		searchStore.search('cashu');
+		dialogStore.search('nostr');
+
+		expect(searchStore.query).toBe('cashu');
+		expect(searchStore.results.map((r) => r.title)).toEqual(['Cashu Wallet']);
+		expect(dialogStore.query).toBe('nostr');
+		expect(dialogStore.results.map((r) => r.title)).toEqual(['Nostr Relay']);
+
+		dialogStore.clear();
+		expect(dialogStore.results).toEqual([]);
+		expect(searchStore.results.map((r) => r.title)).toEqual(['Cashu Wallet']);
+	});
 });

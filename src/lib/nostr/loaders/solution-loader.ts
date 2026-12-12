@@ -23,7 +23,7 @@ export function createSolutionLoader(
 				.relay(url)
 				.subscription(filter)
 				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
-				.subscribe();
+				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
 			console.warn('[solution-loader] Failed to subscribe to relay:', url, e);

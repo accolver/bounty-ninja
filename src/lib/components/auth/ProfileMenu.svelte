@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { Subscription } from 'rxjs';
+	import type { NostrEvent } from 'nostr-tools';
 	import { accountState } from '$lib/nostr/account.svelte';
 	import { eventStore } from '$lib/nostr/event-store';
 	import { createProfileLoader } from '$lib/nostr/loaders/profile-loader';
@@ -17,20 +19,38 @@
 		return () => loader.unsubscribe();
 	});
 
-	/** Parse Kind 0 profile to get display name */
-	const displayName = $derived.by(() => {
-		if (!accountState.pubkey) return null;
-		const event = eventStore.getReplaceable(0, accountState.pubkey);
-		if (!event?.content) return null;
-		try {
-			const parsed = JSON.parse(event.content) as {
-				name?: string;
-				display_name?: string;
-			};
-			return parsed.display_name ?? parsed.name ?? null;
-		} catch {
-			return null;
-		}
+	/** Reactively subscribe to Kind 0 profile to get display name */
+	let displayName = $state<string | null>(null);
+
+	$effect(() => {
+		const pubkey = accountState.pubkey;
+		displayName = null;
+		if (!pubkey) return;
+
+		const sub: Subscription = eventStore
+			.replaceable(0, pubkey)
+			.subscribe((event: NostrEvent | undefined) => {
+				if (!event?.content) {
+					displayName = null;
+					return;
+				}
+				try {
+					const parsed: unknown = JSON.parse(event.content);
+					if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+						displayName = null;
+						return;
+					}
+					const record = parsed as Record<string, unknown>;
+					displayName =
+						(typeof record.display_name === 'string' && record.display_name) ||
+						(typeof record.name === 'string' && record.name) ||
+						null;
+				} catch {
+					displayName = null;
+				}
+			});
+
+		return () => sub.unsubscribe();
 	});
 
 	/** Label shown on the trigger button */

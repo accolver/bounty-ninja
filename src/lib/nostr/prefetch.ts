@@ -1,11 +1,24 @@
 import { loadCachedEvents } from './cache';
 import { loadProfile, batchLoadProfiles } from './profile-cache';
-import { PLEDGE_KIND, SOLUTION_KIND } from '$lib/bounty/kinds';
+import { BOUNTY_KIND, PLEDGE_KIND, SOLUTION_KIND } from '$lib/bounty/kinds';
 
 type PrefetchType = 'bounty' | 'profile';
 
-/** Track what's already been prefetched to avoid duplicates */
+const MAX_PREFETCHED = 500;
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+
+/** Track what's already been prefetched to avoid duplicates (bounded LRU-style set) */
 const prefetched = new Set<string>();
+
+function trackPrefetched(key: string): boolean {
+	if (prefetched.has(key)) return false;
+	if (prefetched.size >= MAX_PREFETCHED) {
+		const oldest = prefetched.values().next().value;
+		if (oldest !== undefined) prefetched.delete(oldest);
+	}
+	prefetched.add(key);
+	return true;
+}
 
 /**
  * Prefetch data for a likely navigation target.
@@ -16,8 +29,7 @@ const prefetched = new Set<string>();
  */
 export function prefetch(type: PrefetchType, id: string): void {
 	const key = `${type}:${id}`;
-	if (prefetched.has(key)) return;
-	prefetched.add(key);
+	if (!trackPrefetched(key)) return;
 
 	const callback = () => {
 		switch (type) {
@@ -45,12 +57,15 @@ async function prefetchBounty(bountyAddress: string): Promise<void> {
 	const parts = bountyAddress.split(':');
 	if (parts.length < 3) return;
 
-	const [kindStr, pubkey, dTag] = parts;
-	const kind = parseInt(kindStr, 10);
+	const [kindStr, pubkey, ...rest] = parts;
+	const dTag = rest.join(':');
+	if (kindStr !== String(BOUNTY_KIND) || !HEX_64_RE.test(pubkey) || !dTag || dTag.length > 128) {
+		return;
+	}
 
 	// Load bounty event from IDB
 	await loadCachedEvents([
-		{ kinds: [kind], authors: [pubkey], '#d': [dTag] },
+		{ kinds: [BOUNTY_KIND], authors: [pubkey], '#d': [dTag] },
 		{ kinds: [PLEDGE_KIND], '#a': [bountyAddress] },
 		{ kinds: [SOLUTION_KIND], '#a': [bountyAddress] }
 	]);
@@ -75,12 +90,13 @@ export function prefetchTopBounties(bountyAddresses: string[], count = 5): void 
  * Groups into a single batch request.
  */
 export function prefetchProfiles(pubkeys: string[]): void {
-	const needed = pubkeys.filter((pk) => !prefetched.has(`profile:${pk}`));
-	if (needed.length === 0) return;
-
-	for (const pk of needed) {
-		prefetched.add(`profile:${pk}`);
+	const needed: string[] = [];
+	for (const pk of pubkeys) {
+		if (trackPrefetched(`profile:${pk}`)) {
+			needed.push(pk);
+		}
 	}
+	if (needed.length === 0) return;
 
 	const callback = () => {
 		batchLoadProfiles(needed);

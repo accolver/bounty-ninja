@@ -16,9 +16,11 @@ interface BudgetRecord {
 
 function publicEventKey(event: NostrEvent): string {
 	// Do not trust nostr-idb's mutable EventUIDSymbol cache.
-	return event.kind === 0 || event.kind === 37300
-		? `${event.kind}:${event.pubkey}:${event.tags.find((tag) => tag[0] === 'd')?.[1] ?? ''}`
-		: event.id;
+	if (event.kind === 0) return `${event.kind}:${event.pubkey}:`;
+	if (event.kind === 37300) {
+		return `${event.kind}:${event.pubkey}:${event.tags.find((tag) => tag[0] === 'd')?.[1] ?? ''}`;
+	}
+	return event.id;
 }
 
 export interface PublicCacheLimits {
@@ -88,6 +90,7 @@ export class PublicCacheBudget {
 	private pendingWrites = 0;
 	private pendingBytes = 0;
 	private owner = '';
+	private activeOverrides: { maxEvents: number; maxBytes: number } | null = null;
 	readonly limits: Readonly<PublicCacheLimits>;
 
 	constructor(
@@ -119,26 +122,37 @@ export class PublicCacheBudget {
 
 	maintain(
 		currentUserPubkey: string | null = null,
-		overrides: Partial<PublicCacheLimits> = {}
+		overrides: Partial<PublicCacheLimits> = {},
+		restart = false
 	): Promise<PublicCacheProgress> {
-		const empty = {
+		const empty = () => ({
 			ageEvicted: 0,
 			countEvicted: 0,
 			remaining: this.count,
 			bytes: this.bytes,
 			scanned: 0,
 			complete: this.ready
-		};
-		if (this.busy || this.stopped) return Promise.resolve(empty);
+		});
+		if (this.stopped) return Promise.resolve(empty());
+		if (this.busy) {
+			if (!restart) return Promise.resolve(empty());
+			const previous = this.active;
+			const operation = previous.then(() =>
+				this.stopped ? empty() : this.maintain(currentUserPubkey, overrides, true)
+			);
+			this.active = operation;
+			return operation;
+		}
 		this.busy = true;
-		const operation = this.sweep(currentUserPubkey, overrides)
+		const operation = this.sweep(currentUserPubkey, overrides, restart)
 			.catch(() => {
 				reportIngestionRejection();
 				this.ready = false;
 				this.after = undefined;
 				this.entries.clear();
 				this.bytes = 0;
-				return { ...empty, complete: false };
+				this.activeOverrides = null;
+				return { ...empty(), complete: false };
 			})
 			.finally(() => {
 				this.busy = false;
@@ -149,15 +163,16 @@ export class PublicCacheBudget {
 
 	private async sweep(
 		currentUserPubkey: string | null,
-		overrides: Partial<PublicCacheLimits>
+		overrides: Partial<PublicCacheLimits>,
+		restart: boolean
 	): Promise<PublicCacheProgress> {
 		const config = { ...this.limits, ...overrides };
 		for (const value of Object.values(config)) {
 			if (!Number.isFinite(value) || value < 0) throw new Error('Invalid cache upkeep limit');
 		}
 		// Configuration can tighten but never expand the security caps.
-		const maxEvents = Math.max(0, Math.min(config.maxEvents, this.limits.maxEvents));
-		const maxBytes = Math.max(0, Math.min(config.maxBytes, this.limits.maxBytes));
+		const requestedMaxEvents = Math.max(0, Math.min(config.maxEvents, this.limits.maxEvents));
+		const requestedMaxBytes = Math.max(0, Math.min(config.maxBytes, this.limits.maxBytes));
 		const tx = this.db.transaction(['events', 'used'], 'readwrite');
 		void tx.done.catch(() => {});
 		const metadata = tx.objectStore('used');
@@ -181,13 +196,25 @@ export class PublicCacheBudget {
 				complete: false
 			};
 		}
-		if (this.ready || !this.owner || checkpoint?.budget?.owner !== this.owner) {
+		if (restart || this.ready || !this.owner || checkpoint?.budget?.owner !== this.owner) {
 			this.ready = false;
 			this.after = undefined;
 			this.entries.clear();
 			this.bytes = 0;
 			this.owner = crypto.randomUUID();
+			this.activeOverrides = {
+				maxEvents: requestedMaxEvents,
+				maxBytes: requestedMaxBytes
+			};
 		}
+		const maxEvents = Math.min(
+			requestedMaxEvents,
+			this.activeOverrides?.maxEvents ?? requestedMaxEvents
+		);
+		const maxBytes = Math.min(
+			requestedMaxBytes,
+			this.activeOverrides?.maxBytes ?? requestedMaxBytes
+		);
 		let ageEvicted = 0;
 		let countEvicted = 0;
 		let scanned = 0;
@@ -230,6 +257,9 @@ export class PublicCacheBudget {
 			cursor = await cursor.continue();
 		}
 		this.ready = cursor === null;
+		if (this.ready) {
+			this.activeOverrides = null;
+		}
 		const record: BudgetRecord = {
 			uid: BUDGET_KEY,
 			date: Math.floor(Date.now() / 1000),
@@ -296,7 +326,11 @@ export class PublicCacheBudget {
 		}
 		const existing = await store.get(key);
 		const oldShape = inspectEventShape(existing?.event);
-		if (oldShape && oldShape.event.created_at >= event.created_at) {
+		if (
+			oldShape &&
+			(oldShape.event.created_at > event.created_at ||
+				(oldShape.event.created_at === event.created_at && oldShape.event.id <= event.id))
+		) {
 			await tx.done;
 			return true;
 		}

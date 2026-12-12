@@ -409,4 +409,39 @@ describe('tallyVotes', () => {
 		expect(tally.isApproved).toBe(false);
 		expect(tally.isRejected).toBe(false);
 	});
+
+	it('rejects NaN, non-finite, and non-integer totalPledgedSats', () => {
+		const alice = 'alice'.padEnd(64, '0');
+		const pledges = new Map([[alice, 100]]);
+		const votes = [mockVote({ pubkey: alice, choice: 'approve', createdAt: 100 })];
+		for (const badTotal of [Number.NaN, Number.POSITIVE_INFINITY, 100.5]) {
+			const tally = tallyVotes(votes, pledges, badTotal);
+			expect(tally.isApproved).toBe(false);
+			expect(tally.isRejected).toBe(false);
+			expect(tally.approveWeight).toBe(0);
+		}
+	});
+
+	it('uses exact BigInt integer arithmetic at floating-point rounding boundaries (1914 / 2900 = 66%)', () => {
+		const alice = 'alice'.padEnd(64, '0');
+		const bob = 'bob'.padEnd(64, '0');
+		// In IEEE-754 float, 2900 * 0.66 === 1914.0000000000002 > 1914.
+		const pledges = new Map([
+			[alice, 1914],
+			[bob, 986]
+		]);
+		const votes = [mockVote({ pubkey: alice, choice: 'approve', createdAt: 100 })];
+		const tally = tallyVotes(votes, pledges, 2900);
+		expect(tally.isApproved).toBe(true);
+
+		const below = tallyVotes(
+			[mockVote({ pubkey: alice, choice: 'approve', createdAt: 100 })],
+			new Map([
+				[alice, 1913],
+				[bob, 987]
+			]),
+			2900
+		);
+		expect(below.isApproved).toBe(false);
+	});
 });

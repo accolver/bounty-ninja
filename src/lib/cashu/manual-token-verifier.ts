@@ -8,6 +8,7 @@ import {
 	type MintAccess
 } from './mint-access';
 import { hasCompleteProofStates } from './proof-states';
+import { getProofIdentities } from './proof-identity';
 import { inspectP2PKProof } from './pledge-verification';
 import { isCompressedPubkey } from './p2pk';
 import { verifyProofIssuance } from './financial-verifier';
@@ -89,12 +90,6 @@ async function verifyManualP2PKTokenNow(
 		) {
 			throw new ManualTokenError('Every token proof must have a positive integer amount');
 		}
-		if (
-			new Set(tokenInfo.proofs.map((proof) => `${proof.id}:${proof.secret}:${proof.C}`)).size !==
-			tokenInfo.proofs.length
-		) {
-			throw new ManualTokenError('Token contains duplicate proofs');
-		}
 		if (!Number.isSafeInteger(expected.amount) || expected.amount <= 0) {
 			throw new ManualTokenError('Expected amount must be a positive integer');
 		}
@@ -105,6 +100,15 @@ async function verifyManualP2PKTokenNow(
 		}
 		if (normalizeMintAccessUrl(tokenInfo.mint) !== normalizeMintAccessUrl(expected.mintUrl)) {
 			throw new ManualTokenError('Token mint does not match the bounty mint');
+		}
+		let identities: readonly string[];
+		try {
+			identities = await getProofIdentities(tokenInfo.mint, tokenInfo.proofs);
+		} catch {
+			throw new ManualTokenError('Token contains invalid proof identities');
+		}
+		if (new Set(identities).size !== tokenInfo.proofs.length) {
+			throw new ManualTokenError('Token contains duplicate proofs');
 		}
 
 		const conditions = [];

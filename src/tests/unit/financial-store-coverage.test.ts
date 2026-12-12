@@ -415,4 +415,23 @@ describe('financial store coverage and bounded rebuilds', () => {
 		await settle();
 		expect(mocks.global).toHaveLength(1);
 	});
+
+	it('clears verification errors on subsequent successful rebuild and on destroy', async () => {
+		mocks.build.mockRejectedValueOnce(new Error('transient failure'));
+		await loadDetail();
+		expect(detail.error).toBe('Financial verification unavailable');
+
+		// Trigger a subsequent successful rebuild
+		ready();
+		await settle();
+		expect(detail.error).toBeNull();
+
+		// Trigger another failure then verify destroy() clears error
+		mocks.build.mockRejectedValueOnce(new Error('transient failure'));
+		eventStore.add(pledge('first'));
+		await settle();
+		expect(detail.error).toBe('Financial verification unavailable');
+		detail.destroy();
+		expect(detail.error).toBeNull();
+	});
 });

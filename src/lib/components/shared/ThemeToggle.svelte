@@ -1,15 +1,26 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import SunIcon from '@lucide/svelte/icons/sun';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 
-	import { storageKey } from '$lib/config';
+	import { config, storageKey } from '$lib/config';
 
 	const THEME_KEY = storageKey('theme');
 
 	let isDark = $state(true);
 
-	// Initialize from localStorage / system preference
-	$effect(() => {
+	function syncThemeColor(dark: boolean) {
+		const meta = document.querySelector('meta[name="theme-color"]');
+		if (meta) {
+			meta.setAttribute(
+				'content',
+				dark ? config.theme.dark.background : config.theme.light.background
+			);
+		}
+	}
+
+	// Initialize from localStorage / system preference once on mount
+	onMount(() => {
 		try {
 			const stored = localStorage.getItem(THEME_KEY);
 			if (stored === 'light') {
@@ -18,10 +29,13 @@
 			} else if (stored === 'dark') {
 				isDark = true;
 				document.documentElement.classList.remove('light');
+			} else {
+				isDark = !document.documentElement.classList.contains('light');
 			}
 		} catch {
 			/* ignore */
 		}
+		syncThemeColor(isDark);
 	});
 
 	function toggle() {
@@ -36,8 +50,7 @@
 		} catch {
 			/* ignore */
 		}
-		const meta = document.querySelector('meta[name="theme-color"]');
-		if (meta) meta.setAttribute('content', isDark ? '#141A1D' : '#EDEEE8');
+		syncThemeColor(isDark);
 	}
 </script>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { config } from '$lib/config';
 	import { searchStore } from '$lib/stores/search.svelte';
 	import SearchBar from '$lib/components/search/SearchBar.svelte';
@@ -10,7 +11,13 @@
 	$effect(() => {
 		if (data.query) {
 			searchStore.search(data.query);
+		} else {
+			searchStore.clear();
 		}
+	});
+
+	onMount(() => () => {
+		searchStore.destroy();
 	});
 </script>
 

@@ -8,7 +8,10 @@ import { finalizeEvent, type NostrEvent } from 'nostr-tools';
 // Only build configuration and the external mint are substituted; no network.
 const publicEnv = vi.hoisted(() => ({ PUBLIC_PAYMENT_WRITES_ENABLED: 'true' }));
 vi.mock('$env/dynamic/public', () => ({ env: publicEnv }));
-vi.mock('$lib/cashu/mint', () => ({ getWallet: vi.fn() }));
+vi.mock('$lib/cashu/mint', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/mint')>()),
+	getWallet: vi.fn()
+}));
 
 import {
 	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
@@ -69,14 +72,9 @@ function signedEvent(kind: PaymentOperationKind): NostrEvent {
 	);
 }
 
-const checkpoints = [
-	'outputs-created',
-	'recovery-outputs',
-	'event-signed',
-	'recovery-signed',
-	'published',
-	'confirmed'
-] as const;
+const unsignedCheckpoints = ['outputs-created', 'recovery-outputs'] as const;
+const signedCheckpoints = ['event-signed', 'recovery-signed', 'published', 'confirmed'] as const;
+const checkpoints = [...unsignedCheckpoints, ...signedCheckpoints] as const;
 type Checkpoint = (typeof checkpoints)[number];
 
 describe('payment-operation boundaries with the real unavailable claim policy', () => {
@@ -194,10 +192,31 @@ describe('payment-operation boundaries with the real unavailable claim policy', 
 
 	it.each(
 		(['pledge', 'release'] as const).flatMap((kind) =>
-			checkpoints.map((checkpoint) => ({ kind, checkpoint }))
+			unsignedCheckpoints.map((checkpoint) => ({ kind, checkpoint }))
 		)
 	)(
-		'recovers persisted $kind at $checkpoint after reload without a new spend',
+		'blocks unsigned $kind resumption at $checkpoint under F2 and preserves recovery material',
+		async ({ kind, checkpoint }) => {
+			const { id } = await seedRecovery(kind, checkpoint);
+			await journal.close();
+			journal = new PaymentOperationJournal(factory, dbName);
+			const before = await journal.get(id);
+			const transition = vi.spyOn(journal, 'transition');
+			await expect(resumePaymentOperation(id, driver, journal)).rejects.toThrow(
+				PROOF_CLAIM_UNAVAILABLE_MESSAGE
+			);
+			expect(transition).not.toHaveBeenCalled();
+			expect(await journal.get(id)).toEqual(before);
+			expectNoEffects();
+		}
+	);
+
+	it.each(
+		(['pledge', 'release'] as const).flatMap((kind) =>
+			signedCheckpoints.map((checkpoint) => ({ kind, checkpoint }))
+		)
+	)(
+		'recovers persisted signed $kind at $checkpoint after reload without a new spend',
 		async ({ kind, checkpoint }) => {
 			const { id, event } = await seedRecovery(kind, checkpoint);
 			await journal.close();
@@ -210,11 +229,7 @@ describe('payment-operation boundaries with the real unavailable claim policy', 
 			expect(driver.spend).not.toHaveBeenCalled();
 			expect(getWallet).not.toHaveBeenCalled();
 			expect(signer.signP2PKProofs).not.toHaveBeenCalled();
-			if (checkpoint === 'outputs-created' || checkpoint === 'recovery-outputs') {
-				expect(driver.sign).toHaveBeenCalledExactlyOnceWith(recovery);
-			} else {
-				expect(driver.sign).not.toHaveBeenCalled();
-			}
+			expect(driver.sign).not.toHaveBeenCalled();
 			if (checkpoint === 'published' || checkpoint === 'confirmed') {
 				expect(driver.publish).not.toHaveBeenCalled();
 			} else {
@@ -222,6 +237,25 @@ describe('payment-operation boundaries with the real unavailable claim policy', 
 				expect(driver.publish).toHaveBeenCalledExactlyOnceWith(structuredClone(event));
 			}
 			expect(driver.handoff).toHaveBeenCalledTimes(checkpoint === 'confirmed' ? 0 : 1);
+		}
+	);
+
+	it.each(unsignedCheckpoints)(
+		'allows unsigned reclaim recovery at %s under F2 without a new spend',
+		async (checkpoint) => {
+			const created = await journal.create(intent('reclaim'));
+			await journal.transition(created.id, 'spending');
+			await journal.transition(created.id, 'outputs-created', { recovery });
+			if (checkpoint === 'recovery-outputs') {
+				await journal.transition(created.id, 'recovery-required');
+			}
+			const reclaimEvent = signedEvent('reclaim');
+			vi.mocked(driver.sign).mockResolvedValue(reclaimEvent);
+			const completed = await resumePaymentOperation(created.id, driver, journal);
+			expect(completed.status).toBe('confirmed');
+			expect(driver.spend).not.toHaveBeenCalled();
+			expect(driver.sign).toHaveBeenCalledExactlyOnceWith(recovery);
+			expect(driver.publish).toHaveBeenCalledExactlyOnceWith(structuredClone(reclaimEvent));
 		}
 	);
 

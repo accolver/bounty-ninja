@@ -12,7 +12,13 @@ import {
 import type { P2PKLockParams } from '$lib/cashu/types';
 
 const paymentWrites = vi.hoisted(() => ({ assertEnabled: vi.fn() }));
+const claimPolicy = vi.hoisted(() => ({ assertAvailable: vi.fn() }));
 vi.mock('$lib/utils/env', () => ({ assertPaymentWritesEnabled: paymentWrites.assertEnabled }));
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	assertProofClaimAuthorizationAvailable: claimPolicy.assertAvailable
+}));
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 function mockProof(amount: number, id = 'proof-id'): Proof {
 	return {
@@ -177,6 +183,17 @@ describe('lockProofsToKey', () => {
 		expect(wallet.send).not.toHaveBeenCalled();
 	});
 
+	it('checks the proof-claim authorization gate before any mint mutation', async () => {
+		claimPolicy.assertAvailable.mockImplementationOnce(() => {
+			throw new Error('Funding is unavailable');
+		});
+		const wallet = mockWallet();
+		await expect(lockProofsToKey([mockProof(100)], VALID_PUBKEY, wallet)).rejects.toThrow(
+			'Funding is unavailable'
+		);
+		expect(wallet.send).not.toHaveBeenCalled();
+	});
+
 	it('locks proofs to a pubkey successfully', async () => {
 		const proofs = [mockProof(100), mockProof(50)];
 		const wallet = mockWallet();
@@ -208,7 +225,7 @@ describe('lockProofsToKey', () => {
 		});
 	});
 
-	it('includes locktime in P2PK options when provided', async () => {
+	it('rejects locktime to enforce permanent P2PK lock policy', async () => {
 		const proofs = [mockProof(100)];
 		const sendMock = vi.fn(async () => ({
 			keep: [],
@@ -217,19 +234,29 @@ describe('lockProofsToKey', () => {
 		const wallet = mockWallet({ send: sendMock } as unknown as Partial<Wallet>);
 		const locktime = 1800000000;
 
-		await lockProofsToKey(proofs, VALID_PUBKEY, wallet, locktime);
+		const result = await lockProofsToKey(proofs, VALID_PUBKEY, wallet, locktime);
 
-		expect(sendMock).toHaveBeenCalledWith(100, proofs, undefined, {
-			send: {
-				type: 'p2pk',
-				options: expect.objectContaining({
-					pubkey: COMPRESSED_PUBKEY,
-					locktime,
-					refundKeys: [COMPRESSED_PUBKEY],
-					sigFlag: 'SIG_INPUTS'
-				})
-			}
-		});
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('Permanent P2PK locks');
+		expect(sendMock).not.toHaveBeenCalled();
+	});
+
+	it('rejects oversized proof counts, invalid proof amounts, and unsafe totals', async () => {
+		const wallet = mockWallet();
+		const tooMany = Array.from({ length: SECURITY_LIMITS.maxTokenProofs + 1 }, () => mockProof(1));
+		expect((await lockProofsToKey(tooMany, VALID_PUBKEY, wallet)).success).toBe(false);
+		expect((await lockProofsToKey([mockProof(-5)], VALID_PUBKEY, wallet)).success).toBe(false);
+		expect((await lockProofsToKey([mockProof(1.5)], VALID_PUBKEY, wallet)).success).toBe(false);
+		expect(
+			(
+				await lockProofsToKey(
+					[mockProof(Number.MAX_SAFE_INTEGER), mockProof(1)],
+					VALID_PUBKEY,
+					wallet
+				)
+			).success
+		).toBe(false);
+		expect(wallet.send).not.toHaveBeenCalled();
 	});
 
 	it('returns failure for empty proofs array', async () => {
@@ -298,19 +325,19 @@ describe('lockProofsToKey', () => {
 		expect(result.error).toContain('double-spend');
 	});
 
-	it('handles generic wallet errors gracefully', async () => {
+	it('handles generic wallet errors gracefully without leaking raw payloads', async () => {
 		const proofs = [mockProof(100)];
 		const wallet = mockWallet({
 			send: vi.fn(async () => {
-				throw new Error('Network timeout');
+				throw new Error('Network timeout cashuBsecretpayload');
 			})
 		} as unknown as Partial<Wallet>);
 
 		const result = await lockProofsToKey(proofs, VALID_PUBKEY, wallet);
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('P2PK lock failed');
-		expect(result.error).toContain('Network timeout');
+		expect(result.error).toBe('P2PK lock failed');
+		expect(result.error).not.toContain('cashuBsecretpayload');
 	});
 
 	it('returns keep proofs from wallet change', async () => {

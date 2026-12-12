@@ -94,16 +94,26 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 	});
 }
 
+function definedEntries<T extends object>(value: T): Partial<T> {
+	const result: Partial<T> = {};
+	for (const [key, entry] of Object.entries(value) as Array<[keyof T, T[keyof T]]>) {
+		if (entry !== undefined) {
+			result[key] = entry;
+		}
+	}
+	return result;
+}
+
 function validateIntent(intent: PaymentOperationIntent): void {
 	if (intent.kind !== 'pledge' && intent.sourceEventIds.length === 0)
 		throw new Error('Payment operation requires a source event');
 	if (intent.kind === 'pledge') {
 		const addressParts = intent.bountyAddress?.split(':') ?? [];
 		if (
-			addressParts.length !== 3 ||
+			addressParts.length < 3 ||
 			addressParts[0] !== '37300' ||
 			!/^[0-9a-f]{64}$/i.test(addressParts[1]) ||
-			!addressParts[2]
+			addressParts.slice(2).join(':').length === 0
 		) {
 			throw new Error('Pledge operation requires a valid bounty address');
 		}
@@ -115,7 +125,11 @@ function validateIntent(intent: PaymentOperationIntent): void {
 		throw new Error('Payment operation amount must be a positive integer');
 	}
 	const mint = new URL(intent.mintUrl);
-	if (mint.protocol !== 'https:' && mint.hostname !== 'localhost') {
+	if (mint.username || mint.password) {
+		throw new Error('Payment operation mint must not include credentials');
+	}
+	const isLocalhostHttp = mint.protocol === 'http:' && mint.hostname === 'localhost';
+	if (mint.protocol !== 'https:' && !isLocalhostHttp) {
 		throw new Error('Payment operation mint must use HTTPS');
 	}
 	if (intent.accountPubkey !== undefined && !/^[0-9a-f]{64}$/i.test(intent.accountPubkey)) {
@@ -165,7 +179,7 @@ export class PaymentOperationJournal {
 		if (!this.#dbPromise) {
 			const factory = this.factory ?? globalThis.indexedDB;
 			if (!factory) throw new Error('IndexedDB is unavailable; payment operations cannot start');
-			this.#dbPromise = new Promise((resolve, reject) => {
+			const openPromise = new Promise<IDBDatabase>((resolve, reject) => {
 				const request = factory.open(this.dbName, PAYMENT_JOURNAL_SCHEMA_VERSION);
 				request.onupgradeneeded = () => {
 					if (!request.result.objectStoreNames.contains(STORE_NAME)) {
@@ -174,11 +188,24 @@ export class PaymentOperationJournal {
 						store.createIndex('updatedAt', 'updatedAt');
 					}
 				};
-				request.onsuccess = () => resolve(request.result);
-				request.onerror = () =>
+				request.onsuccess = () => {
+					const db = request.result;
+					db.onversionchange = () => {
+						db.close();
+						if (this.#dbPromise === openPromise) this.#dbPromise = null;
+					};
+					resolve(db);
+				};
+				request.onerror = () => {
+					if (this.#dbPromise === openPromise) this.#dbPromise = null;
 					reject(request.error ?? new Error('Payment journal failed to open'));
-				request.onblocked = () => reject(new Error('Payment journal upgrade is blocked'));
+				};
+				request.onblocked = () => {
+					if (this.#dbPromise === openPromise) this.#dbPromise = null;
+					reject(new Error('Payment journal upgrade is blocked'));
+				};
 			});
+			this.#dbPromise = openPromise;
 		}
 		return this.#dbPromise;
 	}
@@ -190,16 +217,20 @@ export class PaymentOperationJournal {
 	): Promise<PaymentOperationRecord> {
 		validateIntent(intent);
 		const now = Date.now();
+		const normalizedIntent = structuredClone(intent);
+		if (normalizedIntent.accountPubkey !== undefined) {
+			normalizedIntent.accountPubkey = normalizedIntent.accountPubkey.toLowerCase();
+		}
 		const record: PaymentOperationRecord = {
 			id,
 			schemaVersion: PAYMENT_JOURNAL_SCHEMA_VERSION,
 			status: 'prepared',
-			intent: structuredClone(intent),
+			intent: normalizedIntent,
 			createdAt: now,
 			updatedAt: now,
-			...structuredClone(patch)
+			...definedEntries(structuredClone(patch))
 		};
-		await this.#put(record);
+		await this.#add(record);
 		return record;
 	}
 
@@ -222,7 +253,10 @@ export class PaymentOperationJournal {
 		await transactionDone(transaction);
 		return records
 			.filter((record) => !TERMINAL_STATUSES.has(record.status))
-			.sort((left, right) => left.updatedAt - right.updatedAt || left.id.localeCompare(right.id));
+			.sort(
+				(left, right) =>
+					left.updatedAt - right.updatedAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+			);
 	}
 
 	/**
@@ -237,10 +271,12 @@ export class PaymentOperationJournal {
 		if (!/^[0-9a-f]{64}$/i.test(accountPubkey)) {
 			throw new Error('A valid account public key is required to list payments');
 		}
+		const normalizedAccount = accountPubkey.toLowerCase();
 		const pending = await this.listPending();
 		return pending.filter(
 			(record) =>
-				record.intent.accountPubkey === undefined || record.intent.accountPubkey === accountPubkey
+				record.intent.accountPubkey === undefined ||
+				record.intent.accountPubkey.toLowerCase() === normalizedAccount
 		);
 	}
 
@@ -249,20 +285,61 @@ export class PaymentOperationJournal {
 		status: PaymentOperationStatus,
 		patch: PaymentOperationPatch = {}
 	): Promise<PaymentOperationRecord> {
-		const current = await this.get(id);
-		if (!current) throw new Error(`Payment operation not found: ${id}`);
-		if (!TRANSITIONS[current.status].includes(status)) {
-			throw new Error(`Invalid payment operation transition: ${current.status} -> ${status}`);
-		}
-		const next: PaymentOperationRecord = {
-			...current,
-			...structuredClone(patch),
-			status,
-			updatedAt: Date.now()
-		};
-		validateState(next);
-		await this.#put(next);
-		return next;
+		const db = await this.#database();
+		const clonedPatch = definedEntries(structuredClone(patch));
+		return new Promise<PaymentOperationRecord>((resolve, reject) => {
+			const transaction = db.transaction(STORE_NAME, 'readwrite');
+			const store = transaction.objectStore(STORE_NAME);
+			let nextRecord: PaymentOperationRecord | undefined;
+			let validationError: Error | null = null;
+
+			transaction.oncomplete = () => {
+				if (nextRecord) resolve(nextRecord);
+				else reject(new Error('Payment operation transition did not persist'));
+			};
+			transaction.onerror = () =>
+				reject(validationError ?? transaction.error ?? new Error('IndexedDB transaction failed'));
+			transaction.onabort = () =>
+				reject(validationError ?? transaction.error ?? new Error('IndexedDB transaction aborted'));
+
+			const getRequest = store.get(id) as IDBRequest<PaymentOperationRecord | undefined>;
+			getRequest.onerror = () => {
+				validationError = getRequest.error ?? new Error('IndexedDB request failed');
+			};
+			getRequest.onsuccess = () => {
+				try {
+					const current = getRequest.result;
+					if (!current) throw new Error(`Payment operation not found: ${id}`);
+					if (!TRANSITIONS[current.status].includes(status)) {
+						throw new Error(`Invalid payment operation transition: ${current.status} -> ${status}`);
+					}
+					const mergedRecovery =
+						clonedPatch.recovery !== undefined
+							? {
+									...(current.recovery ? structuredClone(current.recovery) : {}),
+									...definedEntries(clonedPatch.recovery)
+								}
+							: current.recovery;
+					const next: PaymentOperationRecord = {
+						...current,
+						...clonedPatch,
+						...(mergedRecovery !== undefined ? { recovery: mergedRecovery } : {}),
+						status,
+						updatedAt: Date.now()
+					};
+					validateState(next);
+					nextRecord = next;
+					store.put(next);
+				} catch (error) {
+					validationError = error instanceof Error ? error : new Error(String(error));
+					try {
+						transaction.abort();
+					} catch {
+						reject(validationError);
+					}
+				}
+			};
+		});
 	}
 
 	/** Preserve the record after explicit acknowledgement while removing it from pending UI. */
@@ -278,18 +355,25 @@ export class PaymentOperationJournal {
 		});
 	}
 
-	async #put(record: PaymentOperationRecord): Promise<void> {
+	async #add(record: PaymentOperationRecord): Promise<void> {
 		const db = await this.#database();
 		const transaction = db.transaction(STORE_NAME, 'readwrite');
-		transaction.objectStore(STORE_NAME).put(record);
-		await transactionDone(transaction);
+		const done = transactionDone(transaction);
+		done.catch(() => {});
+		await requestResult(transaction.objectStore(STORE_NAME).add(record));
+		await done;
 	}
 
 	async close(): Promise<void> {
-		if (!this.#dbPromise) return;
-		const db = await this.#dbPromise;
-		db.close();
+		const pending = this.#dbPromise;
 		this.#dbPromise = null;
+		if (!pending) return;
+		try {
+			const db = await pending;
+			db.close();
+		} catch {
+			// Already cleared #dbPromise; closing after a failed open is a safe no-op.
+		}
 	}
 }
 

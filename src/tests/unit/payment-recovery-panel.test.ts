@@ -17,8 +17,8 @@ describe('PaymentRecoveryPanel', () => {
 		const source = modules['/src/lib/components/payment/PaymentRecoveryPanel.svelte'];
 		expect(source).toContain('Export recovery file');
 		expect(source).toContain('accept responsibility for its bearer value');
-		expect(source).toContain(
-			'disabled={!exportedIds.has(operation.id) || !acknowledgedIds.has(operation.id)}'
+		expect(source).toMatch(
+			/disabled=\{!exportedIds\.has\(operation\.id\)\s*\|\|\s*!acknowledgedIds\.has\(operation\.id\)\s*\|\|\s*acknowledgingIds\.has\(operation\.id\)\}/
 		);
 	});
 });

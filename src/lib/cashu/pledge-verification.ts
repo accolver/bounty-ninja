@@ -9,6 +9,7 @@ import type {
 } from './types';
 import { normalizeMintUrl } from './proof-identity';
 import { nut11KeyMatchesXOnly } from './p2pk';
+import { hasCompleteProofStates } from './proof-states';
 import {
 	PROOF_CLAIM_AUTHORIZATION_AVAILABLE,
 	PROOF_CLAIM_POLICY_VERSION
@@ -64,13 +65,16 @@ function result(
 		proofIdentities: input.proofIdentities,
 		issuanceAuthentic:
 			input.issuanceEvidence.length > 0 && input.issuanceEvidence.every((item) => item === 'valid'),
-		proofState: deriveProofState(input.proofStates),
+		proofState: deriveProofState(input.proofStates, input.decoded?.proofs.length ?? 0),
 		reasons
 	};
 }
 
-function deriveProofState(states: readonly ProofState[] | null): PledgeVerification['proofState'] {
-	if (!states) return 'unavailable';
+function deriveProofState(
+	states: readonly ProofState[] | null,
+	expectedCount: number
+): PledgeVerification['proofState'] {
+	if (!states || !hasCompleteProofStates(states, expectedCount)) return 'unavailable';
 	const values = new Set(states.map((state) => state.state));
 	if (values.size !== 1) return 'mixed';
 	const state = states[0]?.state;
@@ -107,15 +111,26 @@ export function validatePledge(input: PledgeValidationInput): PledgeVerification
 		reasons.push('mint_mismatch');
 	}
 
-	if (input.mintUnavailable || input.proofStates === null) {
+	const isMintUnavailable = Boolean(input.mintUnavailable || input.proofStates === null);
+	if (isMintUnavailable) {
 		reasons.push('mint_unavailable');
+	} else if (!hasCompleteProofStates(input.proofStates, decoded.proofs.length)) {
+		reasons.push('proof_state_mismatch');
 	} else {
-		if (input.proofStates.length !== decoded.proofs.length) reasons.push('proof_state_mismatch');
-		if (input.proofStates.some((state) => state.state === 'PENDING')) {
+		const distinctStates = new Set(input.proofStates.map((state) => state.state));
+		if (distinctStates.has('PENDING')) {
 			reasons.push('pending_proof');
 		}
+		if (
+			distinctStates.size > 1 &&
+			(!distinctStates.has('PENDING') || distinctStates.has('SPENT'))
+		) {
+			reasons.push('proof_state_mismatch');
+		}
 	}
-	if (input.nut11Supported === false) reasons.push('nut11_unsupported');
+	if (input.nut11Supported === false || (!isMintUnavailable && input.nut11Supported !== true)) {
+		reasons.push('nut11_unsupported');
+	}
 	if (input.issuanceEvidence.length !== decoded.proofs.length)
 		reasons.push('issuance_evidence_missing');
 	if (input.issuanceEvidence.some((evidence) => evidence === 'missing'))
@@ -223,14 +238,16 @@ export async function inspectP2PKProof(secret: string): Promise<P2PKProofConditi
 			if (!tagValues) return undefined;
 			return tagValues.length === 1 ? tagValues[0] : null;
 		};
-		const additionalKeys = values.get('pubkeys') ?? [];
-		const refundKeys = values.get('refund') ?? [];
+		const normalizedTarget = record.data.toLowerCase();
+		const additionalKeys = (values.get('pubkeys') ?? []).map((key) => key.toLowerCase());
+		const refundKeys = (values.get('refund') ?? []).map((key) => key.toLowerCase());
+		const primaryKeys = [normalizedTarget, ...additionalKeys];
 		if (
 			(values.has('pubkeys') && additionalKeys.length === 0) ||
 			(values.has('refund') && refundKeys.length === 0) ||
+			new Set(primaryKeys).size !== primaryKeys.length ||
 			new Set(additionalKeys).size !== additionalKeys.length ||
-			new Set(refundKeys).size !== refundKeys.length ||
-			additionalKeys.includes(record.data)
+			new Set(refundKeys).size !== refundKeys.length
 		) {
 			return null;
 		}
@@ -262,8 +279,8 @@ export async function inspectP2PKProof(secret: string): Promise<P2PKProofConditi
 			return null;
 		}
 		return {
-			target: record.data,
-			primaryKeys: [record.data, ...additionalKeys],
+			target: normalizedTarget,
+			primaryKeys,
 			refundKeys,
 			locktime,
 			nSigs,

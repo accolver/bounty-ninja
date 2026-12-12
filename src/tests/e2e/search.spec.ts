@@ -77,6 +77,6 @@ test.describe('Search', () => {
 
 		await expect(page).toHaveURL(/\?tag=development$/);
 		await expect(page.getByRole('heading', { name: 'development' })).toBeVisible();
-		await expect(page.getByText('No bounties found for "development"')).toBeVisible();
+		await expect(page.getByText('Category filter fixture')).toBeVisible();
 	});
 });

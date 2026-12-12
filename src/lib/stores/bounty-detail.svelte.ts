@@ -390,6 +390,7 @@ export class BountyDetailStore {
 			payouts: [...projection.validPayouts]
 		};
 		this.#loading = false;
+		this.#error = null;
 		this.#scheduleFreshnessRefresh(detail.deadline);
 		if (this.#loadingTimer) {
 			clearTimeout(this.#loadingTimer);
@@ -519,6 +520,7 @@ export class BountyDetailStore {
 		this.#relatedEventsComplete = false;
 		this.#globalProofSetComplete = false;
 		this.#stale = false;
+		this.#error = null;
 		this.#events = {
 			pledges: [],
 			solutions: [],

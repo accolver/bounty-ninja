@@ -268,4 +268,89 @@ describe('PaymentOperationJournal', () => {
 			failureClass: 'relay'
 		});
 	});
+
+	it('merges partial recovery patches without wiping saved bearer tokens or proofs', async () => {
+		const proofs = [{ id: 'keyset', amount: 21, secret: 'sec', C: 'pt' }];
+		await journal.create(intent, 'merge-rec');
+		await journal.transition('merge-rec', 'spending');
+		await journal.transition('merge-rec', 'outputs-created', {
+			recovery: { token: 'cashuBkeepme', outputProofs: proofs }
+		});
+		await journal.transition('merge-rec', 'event-signed', {
+			signedEvent,
+			recovery: undefined
+		});
+		await journal.transition('merge-rec', 'published', { relayAcknowledgedAt: 5 });
+		const confirmed = await journal.transition('merge-rec', 'confirmed', {
+			recovery: { walletHandoffConfirmedAt: 9 }
+		});
+		expect(confirmed.recovery).toEqual({
+			token: 'cashuBkeepme',
+			outputProofs: proofs,
+			walletHandoffConfirmedAt: 9
+		});
+	});
+
+	it('rejects duplicate operation IDs in create() and enforces atomic transitions', async () => {
+		await journal.create(intent, 'dup-id');
+		await expect(journal.create(intent, 'dup-id')).rejects.toThrow();
+
+		const [first, second] = await Promise.allSettled([
+			journal.transition('dup-id', 'spending'),
+			journal.transition('dup-id', 'awaiting-wallet')
+		]);
+		const statuses = [first.status, second.status].sort();
+		expect(statuses).toEqual(['fulfilled', 'rejected']);
+	});
+
+	it('normalizes accountPubkey case, allows colons in d-tags, and rejects credentials or non-http(s)', async () => {
+		const upper = 'A'.repeat(64);
+		const lower = 'a'.repeat(64);
+		const created = await journal.create(
+			{
+				kind: 'pledge',
+				sourceEventIds: [],
+				mintUrl: 'https://mint.example',
+				amount: 21,
+				requiresWalletHandoff: false,
+				targetPaymentPubkey: `02${'d'.repeat(64)}`,
+				bountyAddress: `37300:${lower}:org:project:task-1`,
+				accountPubkey: upper
+			},
+			'colon-dtag'
+		);
+		expect(created.intent.accountPubkey).toBe(lower);
+		expect((await journal.listPendingForAccount(upper)).map((r) => r.id)).toContain('colon-dtag');
+		expect((await journal.listPendingForAccount(lower)).map((r) => r.id)).toContain('colon-dtag');
+
+		await expect(
+			journal.create({ ...intent, mintUrl: 'https://user:pass@mint.example' }, 'creds')
+		).rejects.toThrow('credentials');
+		await expect(
+			journal.create({ ...intent, mintUrl: 'ftp://localhost:3338' }, 'ftp')
+		).rejects.toThrow('use HTTPS');
+	});
+
+	it('resets cached dbPromise after open failure so close and retry succeed', async () => {
+		let attempts = 0;
+		const flakyFactory = {
+			open: vi.fn(() => {
+				attempts++;
+				if (attempts === 1) {
+					const req = {
+						error: new Error('transient open error'),
+						onerror: null
+					} as unknown as IDBOpenDBRequest;
+					queueMicrotask(() => req.onerror?.(new Event('error')));
+					return req;
+				}
+				return factory.open('recovered-db', PAYMENT_JOURNAL_SCHEMA_VERSION);
+			})
+		} as unknown as IDBFactory;
+		const flaky = new PaymentOperationJournal(flakyFactory, 'recovered-db');
+		await expect(flaky.create(intent, 'op-1')).rejects.toThrow('transient open error');
+		await expect(flaky.close()).resolves.toBeUndefined();
+		await expect(flaky.create(intent, 'op-1')).resolves.toMatchObject({ id: 'op-1' });
+		await flaky.close();
+	});
 });
