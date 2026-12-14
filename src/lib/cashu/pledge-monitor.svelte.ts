@@ -11,12 +11,19 @@ import { decodeToken } from './token';
 import { getWallet } from './mint';
 import type { Pledge, Retraction } from '$lib/bounty/types';
 import { validatePledgeRetraction } from '$lib/bounty/retraction-validation';
-import { assertMintAccess, normalizeMintAccessUrl, type MintAccess } from './mint-access';
+import {
+	assertMintAccess,
+	MintAccessDeniedError,
+	normalizeMintAccessUrl,
+	type MintAccess
+} from './mint-access';
 import { hasCompleteProofStates } from './proof-states';
 import { AsyncWorkAbortedError, BoundedAsyncExecutor } from '$lib/utils/bounded-async';
 import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 const checks = new BoundedAsyncExecutor();
+const MAX_SCAN_MINT_REQUESTS = 20;
+const MAX_SCAN_PROOFS = 2_000;
 
 /** Pledges whose tokens have been spent but no retraction event exists */
 type SpentPledgeId = string;
@@ -25,6 +32,12 @@ export interface SpendMonitorOptions {
 	signal?: AbortSignal;
 	/** Optional consent for this scan's exact mint; automatic callers never create consent. */
 	access?: MintAccess;
+}
+
+interface ScanBudget {
+	requests: number;
+	proofs: number;
+	tokenResults: Map<string, boolean>;
 }
 
 function assertActive(signal?: AbortSignal): void {
@@ -40,11 +53,16 @@ function assertActive(signal?: AbortSignal): void {
 async function areTokensSpent(
 	cashuToken: string,
 	mintUrl: string,
-	options: SpendMonitorOptions
+	options: SpendMonitorOptions,
+	budget: ScanBudget
 ): Promise<boolean> {
+	const cacheKey = `${mintUrl}\0${cashuToken}`;
+	const cached = budget.tokenResults.get(cacheKey);
+	if (cached !== undefined) return cached;
+
 	try {
 		assertActive(options.signal);
-		return await checks.submit(
+		const result = await checks.submit(
 			async (context) => {
 				context.throwIfStale();
 				const mint = assertMintAccess(mintUrl, options.access);
@@ -57,6 +75,9 @@ async function areTokensSpent(
 				)
 					return false;
 				if (normalizeMintAccessUrl(tokenInfo.mint) !== mint) return false;
+				if (budget.requests >= MAX_SCAN_MINT_REQUESTS || budget.proofs >= MAX_SCAN_PROOFS) {
+					return false;
+				}
 				// Never attach a scan's abort signal to a shared wallet initialization.
 				const wallet = await getWallet(mint, options.access);
 				context.throwIfStale();
@@ -67,7 +88,14 @@ async function areTokensSpent(
 				for (let offset = 0; offset < tokenInfo.proofs.length; offset += 100) {
 					context.throwIfStale();
 					assertMintAccess(mint, options.access);
-					const batch = tokenInfo.proofs.slice(offset, offset + 100);
+					if (budget.requests >= MAX_SCAN_MINT_REQUESTS || budget.proofs >= MAX_SCAN_PROOFS) {
+						break;
+					}
+					const remainingProofs = MAX_SCAN_PROOFS - budget.proofs;
+					const batch = tokenInfo.proofs.slice(offset, offset + Math.min(100, remainingProofs));
+					if (batch.length === 0) break;
+					budget.requests++;
+					budget.proofs += batch.length;
 					const states = await wallet.checkProofsStates(batch);
 					context.throwIfStale();
 					if (!hasCompleteProofStates(states, batch.length)) return false;
@@ -80,8 +108,11 @@ async function areTokensSpent(
 			},
 			{ signal: options.signal }
 		);
-	} catch {
+		budget.tokenResults.set(cacheKey, result);
+		return result;
+	} catch (error) {
 		assertActive(options.signal);
+		if (error instanceof MintAccessDeniedError) throw error;
 		// Can't reach mint — assume not spent (fail-safe)
 		return false;
 	}
@@ -121,14 +152,22 @@ export async function detectSpentUnretractedPledges(
 	}
 
 	const spentUnretracted: SpentPledgeId[] = [];
+	const budget: ScanBudget = { requests: 0, proofs: 0, tokenResults: new Map() };
 
 	for (const pledge of pledges) {
 		assertActive(options.signal);
 		// Skip already-retracted pledges
 		if (retractedIds.has(pledge.id)) continue;
+		if (budget.requests >= MAX_SCAN_MINT_REQUESTS || budget.proofs >= MAX_SCAN_PROOFS) break;
 
-		// Check if tokens are spent at the mint
-		const spent = await areTokensSpent(pledge.cashuToken, pledge.mintUrl, options);
+		// Check if tokens are spent at the mint; abort scan immediately if mint access is denied/expired
+		let spent: boolean;
+		try {
+			spent = await areTokensSpent(pledge.cashuToken, pledge.mintUrl, options, budget);
+		} catch (error) {
+			if (error instanceof MintAccessDeniedError) break;
+			throw error;
+		}
 		assertActive(options.signal);
 		if (spent) {
 			spentUnretracted.push(pledge.id);

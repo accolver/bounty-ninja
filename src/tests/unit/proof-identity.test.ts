@@ -11,7 +11,14 @@ describe('normalizeMintUrl', () => {
 		'http://mint.example',
 		'https://user:pass@mint.example',
 		'https://mint.example?secret=1',
+		'https://mint.example?',
 		'https://mint.example/#fragment',
+		'https://mint.example#',
+		'https://@mint.example',
+		' https://mint.example',
+		'https://mint.example\t',
+		'https://127.0.0.1',
+		'https://mint.internal',
 		'not a URL'
 	])('rejects unsafe or unstable mint URL %s', (url) => {
 		expect(() => normalizeMintUrl(url)).toThrow();

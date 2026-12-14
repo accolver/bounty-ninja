@@ -200,6 +200,14 @@ export async function resumePaymentOperation(
 	if (record.status === 'event-signed') return publishSigned(journal, record, driver);
 	if (record.status === 'published') return confirmPublished(journal, record, driver);
 	if (record.signedEvent) return publishSigned(journal, record, driver);
-	if (record.recovery) return signOutputs(journal, record, driver);
-	throw new PaymentRecoveryRequiredError('Recovery material is unavailable');
+	if (!record.recovery) {
+		throw new PaymentRecoveryRequiredError('Recovery material is unavailable');
+	}
+	if (
+		record.intent.kind === 'pledge' ||
+		(record.recovery.outputProofs !== undefined && record.recovery.outputProofs.length > 0)
+	) {
+		return signOutputs(journal, record, driver);
+	}
+	throw new PaymentRecoveryRequiredError('Source spend confirmation is required before signing');
 }

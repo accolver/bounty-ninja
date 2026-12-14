@@ -57,9 +57,12 @@ describe('isValidRelayUrl', () => {
 		expect(result.error).toBe('Invalid hostname');
 	});
 
-	it('accepts wss:// with a hostname of exactly 3 characters', () => {
-		const result = isValidRelayUrl('wss://abc');
-		expect(result.valid).toBe(true);
-		expect(result.error).toBeUndefined();
+	it('rejects single-label intranet hostnames and accepts short public dotted hostnames', () => {
+		const singleLabel = isValidRelayUrl('wss://abc');
+		expect(singleLabel.valid).toBe(false);
+
+		const dotted = isValidRelayUrl('wss://a.io');
+		expect(dotted.valid).toBe(true);
+		expect(dotted.error).toBeUndefined();
 	});
 });

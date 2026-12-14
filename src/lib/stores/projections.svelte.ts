@@ -14,7 +14,6 @@ function shouldReplaceProjection(
 
 class ProjectionRegistry {
 	#sources = $state<Map<string, Map<string, FinancialProjection>>>(new Map());
-	#knownPubkeys = new Set<string>();
 
 	#items = $derived.by(() => {
 		const merged = new Map<string, FinancialProjection>();
@@ -53,7 +52,7 @@ class ProjectionRegistry {
 	}
 
 	#refreshReputation(): void {
-		const pubkeys = new Set(this.#knownPubkeys);
+		const pubkeys = new Set<string>();
 		for (const projection of this.#items) {
 			const creator = projection.bountyAddress.split(':')[1];
 			if (creator) pubkeys.add(creator);
@@ -65,8 +64,7 @@ class ProjectionRegistry {
 			}
 			for (const retraction of projection.authorizedRetractions) pubkeys.add(retraction.pubkey);
 		}
-		this.#knownPubkeys = pubkeys;
-		for (const pubkey of pubkeys) reputationStore.setProjections(pubkey, this.#items);
+		reputationStore.replaceAll(pubkeys, this.#items);
 	}
 }
 

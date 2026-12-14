@@ -2,7 +2,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { retractionBlueprint, reputationBlueprint } from '$lib/bounty/blueprints';
 	import { accountState } from '$lib/nostr/account.svelte';
-	import { publishEvent } from '$lib/nostr/signer.svelte';
+	import { publishEvent, signerState } from '$lib/nostr/signer.svelte';
 	import { connectivity } from '$lib/stores/connectivity.svelte';
 	import { toastStore } from '$lib/stores/toast.svelte';
 	import XCircle from '@lucide/svelte/icons/x-circle';
@@ -36,12 +36,14 @@
 			return;
 		}
 
+		const actingPubkey = accountState.pubkey;
+		const actingGeneration = signerState.generation;
 		publishing = true;
 		try {
 			const template = retractionBlueprint({
 				taskAddress: bountyAddress,
 				type: 'bounty',
-				creatorPubkey: accountState.pubkey,
+				creatorPubkey: actingPubkey,
 				reason
 			});
 
@@ -51,10 +53,15 @@
 				return;
 			}
 
-			// If solutions exist, publish reputation event
-			if (hasSolutions) {
+			// If solutions exist and the same account/session is still active, publish reputation event
+			if (
+				hasSolutions &&
+				accountState.isAuthenticated &&
+				accountState.pubkey === actingPubkey &&
+				signerState.generation === actingGeneration
+			) {
 				const repTemplate = reputationBlueprint({
-					offenderPubkey: accountState.pubkey,
+					offenderPubkey: actingPubkey,
 					taskAddress: bountyAddress,
 					type: 'bounty_retraction',
 					retractionEventId: signed.id,

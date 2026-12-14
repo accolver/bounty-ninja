@@ -85,6 +85,7 @@ export class PublicCacheBudget {
 	private after: string | undefined;
 	private ready = false;
 	private busy = false;
+	private maintenancePending = false;
 	private stopped = false;
 	private active: Promise<unknown> = Promise.resolve();
 	private pendingWrites = 0;
@@ -117,6 +118,7 @@ export class PublicCacheBudget {
 	/** Stop new operations and drain the one in flight before public cache reset. */
 	async stop(): Promise<void> {
 		this.stopped = true;
+		this.maintenancePending = false;
 		await this.active;
 	}
 
@@ -134,29 +136,41 @@ export class PublicCacheBudget {
 			complete: this.ready
 		});
 		if (this.stopped) return Promise.resolve(empty());
-		if (this.busy) {
+
+		const runSweep = () => {
+			if (this.stopped) return Promise.resolve(empty());
+			this.busy = true;
+			return this.sweep(currentUserPubkey, overrides, restart)
+				.catch(() => {
+					reportIngestionRejection();
+					this.ready = false;
+					this.after = undefined;
+					this.entries.clear();
+					this.bytes = 0;
+					this.activeOverrides = null;
+					return { ...empty(), complete: false };
+				})
+				.finally(() => {
+					this.busy = false;
+				});
+		};
+
+		if (this.busy || this.maintenancePending) {
 			if (!restart) return Promise.resolve(empty());
+			// Block subsequent persist() calls from chaining behind this queued restart
+			// maintenance so we cannot form a Promise cycle between maintain() and persist().
+			this.maintenancePending = true;
+			this.ready = false;
 			const previous = this.active;
-			const operation = previous.then(() =>
-				this.stopped ? empty() : this.maintain(currentUserPubkey, overrides, true)
-			);
+			const operation = previous.then(() => {
+				this.maintenancePending = false;
+				return runSweep();
+			});
 			this.active = operation;
 			return operation;
 		}
-		this.busy = true;
-		const operation = this.sweep(currentUserPubkey, overrides, restart)
-			.catch(() => {
-				reportIngestionRejection();
-				this.ready = false;
-				this.after = undefined;
-				this.entries.clear();
-				this.bytes = 0;
-				this.activeOverrides = null;
-				return { ...empty(), complete: false };
-			})
-			.finally(() => {
-				this.busy = false;
-			});
+
+		const operation = runSweep();
 		this.active = operation;
 		return operation;
 	}
@@ -283,6 +297,7 @@ export class PublicCacheBudget {
 		if (
 			!shape.valid ||
 			!this.ready ||
+			this.maintenancePending ||
 			(this.busy && !this.pendingWrites) ||
 			this.stopped ||
 			this.pendingWrites >= SECURITY_LIMITS.maxVerificationQueue ||

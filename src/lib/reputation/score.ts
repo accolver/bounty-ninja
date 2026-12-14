@@ -95,7 +95,10 @@ export function deriveReputation(
 			const solver =
 				projection.consensus.state === 'unique' ? projection.consensus.winner.pubkey : null;
 			const isSelfDealtBounty = creator !== null && solver !== null && creator === solver;
-			if (!isSelfDealtBounty) {
+			const hasThirdPartyPayout = projection.validPayouts.some(
+				(payout) => payout.pubkey !== payout.solverPubkey
+			);
+			if (!isSelfDealtBounty && hasThirdPartyPayout) {
 				if (creator === pubkey) bountiesCompleted++;
 				if (solver === pubkey) solutionsAccepted++;
 			}

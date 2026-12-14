@@ -149,6 +149,17 @@ export function validatePledge(input: PledgeValidationInput): PledgeVerification
 
 	if (input.conditions.length !== decoded.proofs.length) reasons.push('not_p2pk');
 	if (input.conditions.some((condition) => condition === null)) reasons.push('not_p2pk');
+	if (
+		decoded.proofs.some((proof) => {
+			const hasWitness =
+				typeof proof.witness === 'string'
+					? proof.witness.trim().length > 0
+					: proof.witness !== undefined && proof.witness !== null;
+			return hasWitness || proof.p2pk_e !== undefined;
+		})
+	) {
+		reasons.push('signature_policy_mismatch');
+	}
 	const conditions = input.conditions.filter((item): item is P2PKProofCondition => item !== null);
 	if (!pledge.paymentPubkey) reasons.push('missing_payment_key');
 	for (const condition of conditions) {
@@ -199,14 +210,85 @@ function parsePositiveInteger(value: string): number | null {
 	return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+const ALLOWED_NUT10_OBJECT_KEYS = new Set(['nonce', 'data', 'tags']);
+
+/**
+ * Verify that the NUT-10 payload JSON object contains no duplicate keys
+ * (which JSON.parse silently overwrites) and no unexpected or case-variant keys.
+ */
+function hasStrictNut10Keys(secret: string): boolean {
+	// Locate the object body after ["P2PK",
+	const objStart = secret.indexOf('{');
+	if (objStart === -1) return false;
+	let i = objStart + 1;
+	let depth = 1;
+	const topKeys = new Set<string>();
+	const len = secret.length;
+
+	const readJsonString = (): string | null => {
+		if (secret[i] !== '"') return null;
+		const start = i;
+		i++;
+		while (i < len) {
+			const ch = secret[i];
+			if (ch === '\\') {
+				i += 2;
+				continue;
+			}
+			if (ch === '"') {
+				i++;
+				try {
+					return JSON.parse(secret.slice(start, i)) as string;
+				} catch {
+					return null;
+				}
+			}
+			i++;
+		}
+		return null;
+	};
+
+	const skipWhitespace = () => {
+		while (i < len && /\s/.test(secret[i])) i++;
+	};
+
+	while (i < len && depth > 0) {
+		skipWhitespace();
+		if (depth === 1 && secret[i] === '"') {
+			const key = readJsonString();
+			if (key === null) return false;
+			skipWhitespace();
+			if (secret[i] === ':') {
+				if (!ALLOWED_NUT10_OBJECT_KEYS.has(key) || topKeys.has(key)) return false;
+				topKeys.add(key);
+				i++;
+				continue;
+			}
+		}
+		const ch = secret[i];
+		if (ch === '"') {
+			if (readJsonString() === null) return false;
+			continue;
+		}
+		if (ch === '{' || ch === '[') depth++;
+		else if (ch === '}' || ch === ']') depth--;
+		i++;
+	}
+	return depth === 0;
+}
+
 /** Inspect the exact raw NUT-11 syntax without lossy accessor normalization. */
 export async function inspectP2PKProof(secret: string): Promise<P2PKProofCondition | null> {
 	try {
+		if (!hasStrictNut10Keys(secret)) return null;
 		const parsed: unknown = JSON.parse(secret);
 		if (!Array.isArray(parsed) || parsed.length !== 2 || parsed[0] !== 'P2PK') return null;
 		const payload = parsed[1];
 		if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
 		const record = payload as Record<string, unknown>;
+		for (const key of Object.keys(record)) {
+			if (!ALLOWED_NUT10_OBJECT_KEYS.has(key)) return null;
+		}
 		if (typeof record.data !== 'string' || record.data.length === 0) return null;
 		if (record.tags !== undefined && !Array.isArray(record.tags)) return null;
 

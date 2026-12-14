@@ -3,6 +3,7 @@ import { onlyEvents } from 'applesauce-relay';
 import { payoutForBountyFilter } from '$lib/bounty/filters';
 import { getDefaultRelays } from '$lib/utils/env';
 import { ingestEventsFrom } from '$lib/nostr/event-ingestion';
+import { onlyBoundedMatchingEvents } from '$lib/nostr/valid-events';
 import { pool } from '$lib/nostr/relay-pool';
 
 export function createPayoutLoader(
@@ -17,7 +18,7 @@ export function createPayoutLoader(
 				pool
 					.relay(url)
 					.subscription(filter)
-					.pipe(onlyEvents(), ingestEventsFrom('relay'))
+					.pipe(onlyEvents(), onlyBoundedMatchingEvents(filter), ingestEventsFrom('relay'))
 					.subscribe({ error: () => {} })
 			);
 		} catch {

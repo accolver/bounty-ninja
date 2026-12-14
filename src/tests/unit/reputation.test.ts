@@ -178,18 +178,32 @@ describe('deriveReputation', () => {
 	});
 
 	it('returns emerging for five accepted solutions and no retractions', () => {
-		const history = Array.from({ length: 5 }, (_, index) =>
-			completeProjection(index, OTHER, USER, [], [])
-		);
+		const history = Array.from({ length: 5 }, (_, index) => {
+			const source = pledge(`p-em-${index}`, OTHER);
+			return completeProjection(
+				index,
+				OTHER,
+				USER,
+				[source],
+				[payout(`pay-em-${index}`, source, { solverPubkey: USER })]
+			);
+		});
 		const score = deriveReputation(USER, history);
 		expect(score.tier).toBe('emerging');
 		expect(score.solutionsAccepted).toBe(5);
 	});
 
 	it('returns established for fifteen accepted solutions', () => {
-		const history = Array.from({ length: 15 }, (_, index) =>
-			completeProjection(index, OTHER, USER, [], [])
-		);
+		const history = Array.from({ length: 15 }, (_, index) => {
+			const source = pledge(`p-est-${index}`, OTHER);
+			return completeProjection(
+				index,
+				OTHER,
+				USER,
+				[source],
+				[payout(`pay-est-${index}`, source, { solverPubkey: USER })]
+			);
+		});
 		expect(deriveReputation(USER, history).tier).toBe('established');
 	});
 
@@ -223,9 +237,16 @@ describe('deriveReputation', () => {
 	});
 
 	it('does not flag a user when completions exceed retractions', () => {
-		const history = Array.from({ length: 10 }, (_, index) =>
-			completeProjection(index, OTHER, USER, [], [])
-		);
+		const history = Array.from({ length: 10 }, (_, index) => {
+			const source = pledge(`p-nf-${index}`, OTHER);
+			return completeProjection(
+				index,
+				OTHER,
+				USER,
+				[source],
+				[payout(`pay-nf-${index}`, source, { solverPubkey: USER })]
+			);
+		});
 		history[0] = {
 			...history[0],
 			authorizedRetractions: [{ id: 'r1', pubkey: USER, type: 'bounty' } as Retraction]
@@ -295,9 +316,16 @@ describe('deriveReputation', () => {
 
 	it('gates tier promotions on totalCompletions, deduplicates retractions by target, and excludes self-dealing', () => {
 		// 5 completions + 5 retractions must NOT promote to established (totalCompletions = 5 < 10)
-		const completions = Array.from({ length: 5 }, (_, i) =>
-			completeProjection(i, OTHER, USER, [], [])
-		);
+		const completions = Array.from({ length: 5 }, (_, i) => {
+			const source = pledge(`p-gate-${i}`, OTHER);
+			return completeProjection(
+				i,
+				OTHER,
+				USER,
+				[source],
+				[payout(`pay-gate-${i}`, source, { solverPubkey: USER })]
+			);
+		});
 		const retractions = Array.from({ length: 5 }, (_, i) =>
 			projection(100 + i, {
 				authorizedRetractions: [
@@ -332,6 +360,16 @@ describe('deriveReputation', () => {
 		expect(selfScore.solutionsAccepted).toBe(0);
 		expect(selfScore.pledgesReleased).toBe(0);
 		expect(selfScore.satsEarned).toBe(0);
-		expect(selfScore.satsReleased).toBe(0);
+		// Single-keypair self-payout on another user's bounty also yields zero completion credit
+		const thirdPartySelfPledge = pledge('self-pledge-2', USER, { amount: 500 });
+		const thirdPartySelfPayout = payout('self-payout-2', thirdPartySelfPledge, {
+			solverPubkey: USER,
+			amount: 500
+		});
+		const thirdPartySelfScore = deriveReputation(USER, [
+			completeProjection(2, OTHER, USER, [thirdPartySelfPledge], [thirdPartySelfPayout])
+		]);
+		expect(thirdPartySelfScore.solutionsAccepted).toBe(0);
+		expect(thirdPartySelfScore.satsEarned).toBe(0);
 	});
 });

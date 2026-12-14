@@ -12,12 +12,17 @@ export function createProfileLoader(pubkeys: string[]): { unsubscribe(): void } 
 		return { unsubscribe() {} };
 	}
 
-	// Kick off async IDB loads for any profiles not in memory
+	const controller = new AbortController();
+
+	// Kick off coalesced async IDB loads for any profiles not in memory
 	for (const pk of pubkeys) {
-		void loadProfile(pk);
+		void loadProfile(pk, controller.signal);
 	}
 
-	// loadProfile coalesces misses into one shared relay batch. Starting a second
-	// batch here caused duplicate subscriptions for every rendered ProfileLink.
-	return { unsubscribe() {} };
+	// Aborting cancels queued L2 lookups when components unmount before flush.
+	return {
+		unsubscribe() {
+			controller.abort();
+		}
+	};
 }

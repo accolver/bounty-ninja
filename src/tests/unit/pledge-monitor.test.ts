@@ -280,9 +280,9 @@ describe('detectSpentUnretractedPledges', () => {
 	});
 
 	it('handles multiple pledges — only returns spent unretracted ones', async () => {
-		const pledgeA = makePledge('1'.repeat(64));
-		const pledgeB = makePledge('2'.repeat(64));
-		const pledgeC = makePledge('3'.repeat(64));
+		const pledgeA = { ...makePledge('1'.repeat(64)), cashuToken: 'cashuA_token_A' };
+		const pledgeB = { ...makePledge('2'.repeat(64)), cashuToken: 'cashuA_token_B' };
+		const pledgeC = { ...makePledge('3'.repeat(64)), cashuToken: 'cashuA_token_C' };
 
 		// A: spent, B: unspent, C: spent but retracted
 		mockWallet.checkProofsStates

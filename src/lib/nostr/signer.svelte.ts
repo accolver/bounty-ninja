@@ -54,11 +54,21 @@ export interface PublishResult {
 	broadcast: BroadcastResult;
 }
 
+/** Maximum allowed difference between template.created_at and signer-returned created_at. */
+const MAX_SIGNER_CLOCK_SKEW_SECONDS = 300;
+
 /** Lazily-initialized EventFactory singleton */
 let factoryInstance: EventFactory | null = null;
 
 /** NIP-46 bunker signer instance. Kept alive for the session. */
 let bunkerSignerInstance: NostrConnectSigner | null = null;
+
+/** Optional callback invoked when a signer returns a mismatched pubkey so account state tears down cleanly. */
+let signerMismatchHandler: (() => void) | null = null;
+
+export function setSignerMismatchHandler(handler: (() => void) | null): void {
+	signerMismatchHandler = handler;
+}
 
 /**
  * Set the NIP-46 bunker signer instance.
@@ -171,6 +181,8 @@ function tagsMatch(actual: string[][], expected: string[][]): boolean {
 /** Sign without publishing so payment journals can persist the exact event first. */
 export async function signEventTemplate(template: EventTemplate): Promise<NostrEvent> {
 	if (!signerState.ready || !signerState.pubkey) throw new SignerUnavailableError();
+	const expectedPubkey = signerState.pubkey;
+	const expectedGeneration = signerState.generation;
 	const factory = getEventFactory();
 
 	const hasClientTag = template.tags.some((tag) => tag[0] === 'client');
@@ -184,15 +196,26 @@ export async function signEventTemplate(template: EventTemplate): Promise<NostrE
 
 	// Sign with timeout guard
 	const signedEvent = await signWithTimeout(factory, templateToSign, SIGNER_TIMEOUT_MS);
+
+	// Reject completion if the user logged out, switched accounts, or rotated signer while awaiting
+	if (
+		!signerState.ready ||
+		signerState.pubkey !== expectedPubkey ||
+		signerState.generation !== expectedGeneration
+	) {
+		throw new Error('Signing cancelled because the active session changed');
+	}
+
 	if (
 		typeof signedEvent?.pubkey !== 'string' ||
-		signedEvent.pubkey.toLowerCase() !== signerState.pubkey
+		signedEvent.pubkey.toLowerCase() !== expectedPubkey
 	) {
-		const expected = signerState.pubkey;
 		const actual = typeof signedEvent?.pubkey === 'string' ? signedEvent.pubkey : 'unknown';
 		signerState.clearReady();
 		resetEventFactory();
-		throw new SignerAccountMismatchError(expected, actual);
+		void clearBunkerSigner(true);
+		signerMismatchHandler?.();
+		throw new SignerAccountMismatchError(expectedPubkey, actual);
 	}
 
 	// Trust boundary: NIP-07/NIP-46 signers are external. Validate signature, structure, and payload fidelity.
@@ -203,12 +226,14 @@ export async function signEventTemplate(template: EventTemplate): Promise<NostrE
 	if (
 		validation.event.kind !== templateToSign.kind ||
 		validation.event.content !== templateToSign.content ||
-		!tagsMatch(validation.event.tags, expectedTags)
+		!tagsMatch(validation.event.tags, expectedTags) ||
+		Math.abs(validation.event.created_at - templateToSign.created_at) >
+			MAX_SIGNER_CLOCK_SKEW_SECONDS
 	) {
 		throw new Error('Signer returned a modified Nostr event');
 	}
 
-	return signedEvent;
+	return validation.event;
 }
 
 /** Publish an already-signed event. Retries therefore never request a new signature. */
@@ -223,14 +248,15 @@ export async function publishSignedEvent(signedEvent: NostrEvent): Promise<Broad
 	if (!validation.valid) {
 		throw new Error('Signer returned an invalid Nostr event');
 	}
+	const canonicalEvent = validation.event;
 
 	// Broadcast to relays FIRST — only ingest locally when at least one relay accepts.
 	let broadcast: BroadcastResult;
 	try {
-		broadcast = await broadcastEvent(signedEvent);
+		broadcast = await broadcastEvent(canonicalEvent);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		console.error(`[publishEvent] Broadcast failed for event ${signedEvent.id}: ${message}`);
+		console.error(`[publishEvent] Broadcast failed for event ${canonicalEvent.id}: ${message}`);
 
 		// Return a failure result so callers can handle it
 		broadcast = {
@@ -243,7 +269,7 @@ export async function publishSignedEvent(signedEvent: NostrEvent): Promise<Broad
 	}
 
 	if (broadcast.success) {
-		ingestEvent(signedEvent, 'local');
+		ingestEvent(canonicalEvent, 'local');
 	}
 
 	return broadcast;
@@ -287,6 +313,7 @@ class SignerState {
 	ready = $state(false);
 	pubkey = $state<string | null>(null);
 	method = $state<'nip07' | 'bunker' | null>(null);
+	generation = $state(0);
 
 	private retryCount = 0;
 	private intervalId: ReturnType<typeof setInterval> | null = null;
@@ -345,12 +372,14 @@ class SignerState {
 	}
 
 	setReady(pubkey: string, method: 'nip07' | 'bunker'): void {
+		this.generation += 1;
 		this.pubkey = pubkey.toLowerCase();
 		this.method = method;
 		this.ready = true;
 	}
 
 	clearReady(): void {
+		this.generation += 1;
 		this.pubkey = null;
 		this.method = null;
 		this.ready = false;

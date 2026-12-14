@@ -9,6 +9,7 @@ import {
 	ignoreElements,
 	merge,
 	Observable,
+	of,
 	repeat,
 	ReplaySubject,
 	share,
@@ -28,6 +29,11 @@ export interface FinancialCoverage {
 	ready: boolean;
 	relays: Readonly<Record<string, RelayCoverage>>;
 }
+
+// bounty.ninja never consumes NIP-11 relay metadata documents. Disable applesauce-relay's
+// automatic HTTP fetchInformationDocument() so malicious relays cannot trigger unguarded
+// redirects or oversized JSON responses on connect/subscribe.
+Relay.fetchInformationDocument = () => of(null);
 
 let generation = 0;
 
@@ -55,6 +61,10 @@ export class FinancialRelay extends Relay {
 			this._ready$.next(false);
 			this.socket.complete();
 		};
+	}
+
+	get transportExhausted(): boolean {
+		return this.#transportExhausted;
 	}
 
 	protected override startReconnectTimer(error: Error | CloseEvent): void {

@@ -168,8 +168,8 @@ describe('financial store coverage and bounded rebuilds', () => {
 		await settle();
 	}
 	function ready() {
-		mocks.related.at(-1)!(coverage('ready'));
-		mocks.global.at(-1)!(coverage('ready'));
+		mocks.related.at(-1)?.(coverage('ready'));
+		mocks.global.at(-1)?.(coverage('ready'));
 	}
 
 	it.each(['first', 'another-bounty'])(
@@ -311,9 +311,16 @@ describe('financial store coverage and bounded rebuilds', () => {
 	it.each(['navigation', 'new-event', 'destroy', 'coverage-loss'])(
 		'ignores async spent checks invalidated by %s',
 		async (change) => {
+			mocks.authorizationAvailable = true;
+			const source = pledge('first');
+			eventStore.add(source);
+			mocks.build.mockResolvedValue(new Map([['proof', source.id]]));
+			mocks.verify.mockResolvedValue(new Map([[source.id, verified(source)]]));
 			const spent = deferred<string[]>();
 			mocks.spent.mockReturnValueOnce(spent.promise);
 			await loadDetail();
+			ready();
+			await settle();
 			await vi.advanceTimersByTimeAsync(3100);
 			expect(mocks.spent).toHaveBeenCalledTimes(1);
 			const signal = mocks.spent.mock.calls[0][2].signal as AbortSignal;
@@ -329,7 +336,16 @@ describe('financial store coverage and bounded rebuilds', () => {
 		}
 	);
 
+	it('skips global proof ownership subscriptions when claim authorization is unavailable', async () => {
+		await loadDetail();
+		expect(mocks.global).toHaveLength(0);
+		bountyList.init();
+		await settle();
+		expect(mocks.global).toHaveLength(0);
+	});
+
 	it('cached detail stays incomplete; loss withdraws a ready projection before async verification', async () => {
+		mocks.authorizationAvailable = true;
 		await loadDetail();
 		expect(detail.bounty?.title).toBe('first');
 		expect(detail.projection?.financialDataComplete).toBe(false);
@@ -352,6 +368,7 @@ describe('financial store coverage and bounded rebuilds', () => {
 	});
 
 	it('coalesces a flood during verification into one rerun and rejects old-scope results/callbacks', async () => {
+		mocks.authorizationAvailable = true;
 		await loadDetail();
 		const oldRelated = mocks.related.at(-1)!;
 		const oldGlobal = mocks.global.at(-1)!;
@@ -376,6 +393,7 @@ describe('financial store coverage and bounded rebuilds', () => {
 	});
 
 	it('home feed invalidates synchronously, serializes rebuilds and ignores destroyed loaders', async () => {
+		mocks.authorizationAvailable = true;
 		eventStore.add(bounty('home'));
 		bountyList.init();
 		await settle();
@@ -404,6 +422,7 @@ describe('financial store coverage and bounded rebuilds', () => {
 	});
 
 	it('does not start old home loaders when cache hydration resolves after re-init', async () => {
+		mocks.authorizationAvailable = true;
 		const blocked = deferred<void>();
 		mocks.cache.mockReturnValueOnce(blocked.promise);
 		bountyList.init();

@@ -34,7 +34,9 @@
 		financialDataComplete?: boolean;
 	} = $props();
 
-	const isPledgeAuthor = $derived(accountState.pubkey === pledge.pubkey);
+	const isPledgeAuthor = $derived(
+		accountState.isAuthenticated && accountState.pubkey === pledge.pubkey
+	);
 
 	// Status comes exclusively from the canonical financial projection in PledgeList.
 	const badgeConfig = $derived.by(() => {

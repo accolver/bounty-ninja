@@ -273,11 +273,15 @@ export class PaymentOperationJournal {
 		}
 		const normalizedAccount = accountPubkey.toLowerCase();
 		const pending = await this.listPending();
-		return pending.filter(
-			(record) =>
+		return pending.filter((record) => {
+			if (record.signedEvent && record.signedEvent.pubkey.toLowerCase() !== normalizedAccount) {
+				return false;
+			}
+			return (
 				record.intent.accountPubkey === undefined ||
 				record.intent.accountPubkey.toLowerCase() === normalizedAccount
-		);
+			);
+		});
 	}
 
 	async transition(
@@ -343,9 +347,24 @@ export class PaymentOperationJournal {
 	}
 
 	/** Preserve the record after explicit acknowledgement while removing it from pending UI. */
-	async acknowledgeRecovery(id: string): Promise<PaymentOperationRecord> {
+	async acknowledgeRecovery(id: string, accountPubkey?: string): Promise<PaymentOperationRecord> {
 		const record = await this.get(id);
 		if (!record) throw new Error(`Payment operation not found: ${id}`);
+		if (accountPubkey !== undefined) {
+			if (!/^[0-9a-f]{64}$/i.test(accountPubkey)) {
+				throw new Error('A valid account public key is required to acknowledge recovery');
+			}
+			const normalizedAccount = accountPubkey.toLowerCase();
+			if (
+				record.intent.accountPubkey !== undefined &&
+				record.intent.accountPubkey.toLowerCase() !== normalizedAccount
+			) {
+				throw new Error('Cannot acknowledge a recovery record belonging to another account');
+			}
+			if (record.signedEvent && record.signedEvent.pubkey.toLowerCase() !== normalizedAccount) {
+				throw new Error('Cannot acknowledge a signed recovery record belonging to another account');
+			}
+		}
 		if (TERMINAL_STATUSES.has(record.status)) {
 			throw new Error('Terminal payment operation cannot be acknowledged again');
 		}

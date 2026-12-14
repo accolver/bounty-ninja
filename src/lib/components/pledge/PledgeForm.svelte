@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { accountState } from '$lib/nostr/account.svelte';
 	import { signEventTemplate } from '$lib/nostr/signer.svelte';
 	import { pledgeBlueprint } from '$lib/bounty/blueprints';
@@ -61,23 +60,53 @@
 	let verificationError = $state('');
 	let operation = $state<PaymentOperationRecord | null>(null);
 
-	onMount(async () => {
+	$effect(() => {
+		const authenticated = accountState.isAuthenticated;
 		const pubkey = accountState.pubkey;
-		const pending = pubkey
-			? await paymentJournal.listPendingForAccount(pubkey)
-			: await paymentJournal.listPending();
-		const existing = pending.find(
-			(item) => item.intent.kind === 'pledge' && item.intent.bountyAddress === bountyAddress
-		);
-		if (!existing) return;
+		const currentBounty = bountyAddress;
+		operation = null;
+		resetForm();
 
-		operation = existing;
-		tokenInput = existing.recovery?.token ?? '';
-		amount = existing.intent.amount;
-		paymentKeyInput = existing.intent.targetPaymentPubkey ?? '';
-		message = existing.intent.eventContent ?? '';
-		acknowledged = true;
-		open = true;
+		if (!authenticated || !pubkey) return;
+
+		let active = true;
+		const normalizedPubkey = pubkey.toLowerCase();
+		void paymentJournal
+			.listPendingForAccount(pubkey)
+			.then((pending) => {
+				if (
+					!active ||
+					!accountState.isAuthenticated ||
+					accountState.pubkey !== pubkey ||
+					bountyAddress !== currentBounty
+				) {
+					return;
+				}
+				const existing = pending.find(
+					(item) =>
+						item.intent.kind === 'pledge' &&
+						item.intent.bountyAddress === currentBounty &&
+						(item.intent.accountPubkey === undefined ||
+							item.intent.accountPubkey.toLowerCase() === normalizedPubkey) &&
+						(!item.signedEvent || item.signedEvent.pubkey.toLowerCase() === normalizedPubkey)
+				);
+				if (!existing) return;
+
+				operation = existing;
+				tokenInput = existing.recovery?.token ?? '';
+				amount = existing.intent.amount;
+				paymentKeyInput = existing.intent.targetPaymentPubkey ?? '';
+				message = existing.intent.eventContent ?? '';
+				acknowledged = true;
+				open = true;
+			})
+			.catch(() => {
+				// Ignore transient IndexedDB read errors; user can still retry via recovery panel
+			});
+
+		return () => {
+			active = false;
+		};
 	});
 
 	// ── Rate limit state ────────────────────────────────────────
@@ -185,14 +214,18 @@
 			connectivity.online
 	);
 	const canSubmit = $derived(
-		operation
-			? paymentWritesEnabled &&
+		accountState.isAuthenticated && accountState.pubkey !== null
+			? operation
+				? paymentWritesEnabled &&
 					!submitting &&
 					connectivity.online &&
+					(operation.intent.accountPubkey === undefined ||
+						operation.intent.accountPubkey.toLowerCase() === accountState.pubkey.toLowerCase()) &&
 					(operation.signedEvent
-						? operation.signedEvent.pubkey === accountState.pubkey
+						? operation.signedEvent.pubkey.toLowerCase() === accountState.pubkey.toLowerCase()
 						: PROOF_CLAIM_AUTHORIZATION_AVAILABLE && financialDataComplete)
-			: isValid
+				: isValid
+			: false
 	);
 
 	const formattedAmount = $derived(
@@ -211,8 +244,19 @@
 			}
 			if (!financialDataComplete) return;
 		}
-		if (!accountState.pubkey || !canSubmit) return;
-		if (operation?.signedEvent && operation.signedEvent.pubkey !== accountState.pubkey) return;
+		if (!accountState.isAuthenticated || !accountState.pubkey || !canSubmit) return;
+		if (
+			operation?.intent.accountPubkey &&
+			operation.intent.accountPubkey.toLowerCase() !== accountState.pubkey.toLowerCase()
+		) {
+			return;
+		}
+		if (
+			operation?.signedEvent &&
+			operation.signedEvent.pubkey.toLowerCase() !== accountState.pubkey.toLowerCase()
+		) {
+			return;
+		}
 
 		if (operation) {
 			submitting = true;

@@ -226,8 +226,13 @@ export async function getWallet(mintUrl?: string, access?: MintAccess): Promise<
 			} catch (error) {
 				context.throwIfStale();
 				if (error instanceof MintConnectionError) {
-					remember(url, { failedAt: Date.now() });
-					availability.mintUnavailable();
+					try {
+						assertAnyCallerAuthorized(url, callers);
+						remember(url, { failedAt: Date.now() });
+						availability.mintUnavailable();
+					} catch {
+						// Consent was revoked before the connection failed; do not cache or mutate availability.
+					}
 				}
 				throw error;
 			}

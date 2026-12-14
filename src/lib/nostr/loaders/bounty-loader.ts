@@ -2,7 +2,7 @@ import type { Subscription } from 'rxjs';
 import { pool } from '$lib/nostr/relay-pool';
 import { ingestEventsFrom } from '$lib/nostr/event-ingestion';
 import { onlyEvents } from 'applesauce-relay';
-import { onlyValidEvents } from '../valid-events';
+import { onlyBoundedMatchingEvents } from '../valid-events';
 import { getDefaultRelays } from '$lib/utils/env';
 import { bountyListFilter, bountyByAuthorFilter } from '$lib/bounty/filters';
 
@@ -24,7 +24,7 @@ export function createBountyListLoader(limit?: number): { unsubscribe(): void } 
 			const sub = pool
 				.relay(url)
 				.subscription(filter)
-				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
+				.pipe(onlyEvents(), onlyBoundedMatchingEvents(filter), ingestEventsFrom('relay'))
 				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
@@ -55,7 +55,7 @@ export function createBountyByAuthorLoader(pubkey: string): { unsubscribe(): voi
 			const sub = pool
 				.relay(url)
 				.subscription(filter)
-				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
+				.pipe(onlyEvents(), onlyBoundedMatchingEvents(filter), ingestEventsFrom('relay'))
 				.subscribe({ error: () => {} });
 			subscriptions.push(sub);
 		} catch (e) {
@@ -86,7 +86,7 @@ export function createBountyLoader(
 				pool
 					.relay(url)
 					.subscription(filter)
-					.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('relay'))
+					.pipe(onlyEvents(), onlyBoundedMatchingEvents(filter), ingestEventsFrom('relay'))
 					.subscribe({ error: () => {} })
 			);
 		} catch {

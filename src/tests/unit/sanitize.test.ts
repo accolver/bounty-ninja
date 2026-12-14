@@ -155,14 +155,24 @@ describe('sanitizeHtml', () => {
 			expect(result).toContain('Link</a>');
 		});
 
-		it('preserves images with src, alt, and privacy/performance attributes', () => {
+		it('replaces remote images with explicit click-to-open links instead of auto-loading', () => {
 			const input = '<img src="https://example.com/img.png" alt="Screenshot">';
 			const result = sanitizeHtml(input);
-			expect(result).toContain('src="https://example.com/img.png"');
-			expect(result).toContain('alt="Screenshot"');
-			expect(result).toContain('referrerpolicy="no-referrer"');
-			expect(result).toContain('loading="lazy"');
-			expect(result).toContain('decoding="async"');
+			expect(result).not.toContain('<img');
+			expect(result).not.toContain('src=');
+			expect(result).toContain('href="https://example.com/img.png"');
+			expect(result).toContain('target="_blank"');
+			expect(result).toContain('rel="noopener noreferrer"');
+			expect(result).toContain('[Image: Screenshot]');
+		});
+
+		it('does not create nested anchor tags when an image is inside a link', () => {
+			const input =
+				'<a href="https://example.com"><img src="https://example.com/img.png" alt="Logo"></a>';
+			const result = sanitizeHtml(input);
+			expect(result).not.toContain('<img');
+			expect(result).toContain('href="https://example.com/"');
+			expect(result).toContain('<span>[Image: Logo]</span>');
 		});
 
 		it('strips private-network URLs from links and images', () => {
@@ -271,13 +281,13 @@ describe('sanitizeHtml', () => {
 
 				vi.stubGlobal('window', originalWindow);
 				const result = freshModule.sanitizeHtml(
-					'<a href="https://example.com">Link</a><img src="https://example.com/a.png">'
+					'<a href="https://example.com">Link</a><img src="https://example.com/a.png" alt="Preview">'
 				);
 				expect(result).toContain('target="_blank"');
 				expect(result).toContain('rel="noopener noreferrer"');
-				expect(result).toContain('referrerpolicy="no-referrer"');
-				expect(result).toContain('loading="lazy"');
-				expect(result).toContain('decoding="async"');
+				expect(result).not.toContain('<img');
+				expect(result).toContain('href="https://example.com/a.png"');
+				expect(result).toContain('[Image: Preview]');
 			} finally {
 				vi.unstubAllGlobals();
 			}

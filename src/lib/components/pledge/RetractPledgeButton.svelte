@@ -3,7 +3,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { retractionBlueprint, reputationBlueprint } from '$lib/bounty/blueprints';
 	import { accountState } from '$lib/nostr/account.svelte';
-	import { publishEvent, signEventTemplate } from '$lib/nostr/signer.svelte';
+	import { publishEvent, signEventTemplate, signerState } from '$lib/nostr/signer.svelte';
 	import { paymentJournal, type PaymentOperationRecord } from '$lib/cashu/payment-journal';
 	import { publishJournaledEvent } from '$lib/cashu/publish-journaled-event';
 	import { verifySourceProofsSpent } from '$lib/cashu/manual-token-verifier';
@@ -30,20 +30,30 @@
 	let error = $state('');
 
 	$effect(() => {
+		const authenticated = accountState.isAuthenticated;
 		const pubkey = accountState.pubkey;
 		const pledgeId = pledge.id;
 		operation = null;
 		confirming = false;
 		error = '';
+		if (!authenticated || !pubkey) return;
 		let current = true;
 
-		void (
-			pubkey ? paymentJournal.listPendingForAccount(pubkey) : paymentJournal.listPending()
-		).then((pending) => {
-			if (!current || accountState.pubkey !== pubkey || pledge.id !== pledgeId) return;
+		void paymentJournal.listPendingForAccount(pubkey).then((pending) => {
+			if (
+				!current ||
+				!accountState.isAuthenticated ||
+				accountState.pubkey !== pubkey ||
+				pledge.id !== pledgeId
+			) {
+				return;
+			}
 			const existing =
 				pending.find(
-					(item) => item.intent.kind === 'reclaim' && item.intent.sourceEventIds.includes(pledgeId)
+					(item) =>
+						item.intent.kind === 'reclaim' &&
+						item.intent.sourceEventIds.includes(pledgeId) &&
+						(!item.signedEvent || item.signedEvent.pubkey.toLowerCase() === pubkey.toLowerCase())
 				) ?? null;
 			operation = existing;
 			if (existing) confirming = true;
@@ -61,11 +71,14 @@
 			!paymentWritesEnabled ||
 			!financialDataComplete ||
 			!connectivity.online ||
+			!accountState.isAuthenticated ||
 			!accountState.pubkey ||
 			pledge.pubkey !== accountState.pubkey
 		) {
 			return;
 		}
+		const actingPubkey = accountState.pubkey;
+		const actingGeneration = signerState.generation;
 		starting = true;
 		error = '';
 		try {
@@ -78,8 +91,15 @@
 					amount: pledge.amount,
 					requiresWalletHandoff: false,
 					targetPaymentPubkey: pledge.paymentPubkey ?? undefined,
-					accountPubkey: accountState.pubkey
+					accountPubkey: actingPubkey
 				});
+				if (
+					!accountState.isAuthenticated ||
+					accountState.pubkey !== actingPubkey ||
+					signerState.generation !== actingGeneration
+				) {
+					return;
+				}
 				operation = await paymentJournal.transition(created.id, 'awaiting-wallet');
 			}
 		} catch (cause) {
@@ -97,27 +117,50 @@
 			!financialDataComplete ||
 			!connectivity.online ||
 			!operation ||
+			!accountState.isAuthenticated ||
 			!accountState.pubkey ||
 			pledge.pubkey !== accountState.pubkey
 		) {
 			return;
 		}
-		if (operation.signedEvent && operation.signedEvent.pubkey !== accountState.pubkey) {
+		const actingPubkey = accountState.pubkey;
+		const actingGeneration = signerState.generation;
+		const isSameSession = () =>
+			accountState.isAuthenticated &&
+			accountState.pubkey === actingPubkey &&
+			signerState.generation === actingGeneration;
+
+		if (
+			operation.intent.accountPubkey &&
+			operation.intent.accountPubkey.toLowerCase() !== actingPubkey.toLowerCase()
+		) {
+			return;
+		}
+		if (
+			operation.signedEvent &&
+			operation.signedEvent.pubkey.toLowerCase() !== actingPubkey.toLowerCase()
+		) {
 			return;
 		}
 		publishing = true;
 		error = '';
 		try {
-			if (operation.status === 'published') {
-				operation = await paymentJournal.transition(operation.id, 'confirmed');
+			let currentOp = operation;
+			if (currentOp.status === 'published') {
+				currentOp = await paymentJournal.transition(currentOp.id, 'confirmed');
+				if (!isSameSession()) return;
+				operation = currentOp;
 				confirming = false;
 				return;
 			}
-			if (!operation.signedEvent) {
+			if (!currentOp.signedEvent) {
 				const spent = await verifySourceProofsSpent(pledge.cashuToken, pledge.mintUrl);
+				if (!isSameSession()) throw new Error('Active session changed during reclaim');
 				if (!spent.spent) throw new Error(spent.error ?? 'Source proofs are not spent');
-				if (operation.status === 'awaiting-wallet') {
-					operation = await paymentJournal.transition(operation.id, 'source-spent');
+				if (currentOp.status === 'awaiting-wallet') {
+					currentOp = await paymentJournal.transition(currentOp.id, 'source-spent');
+					if (!isSameSession()) throw new Error('Active session changed during reclaim');
+					operation = currentOp;
 				}
 				const creatorPubkey = bountyAddress.split(':')[1];
 				if (!creatorPubkey) throw new Error('Invalid bounty address');
@@ -130,18 +173,22 @@
 						reason: 'Pledge source proofs spent; reclaim not independently verified'
 					})
 				);
-				operation = await paymentJournal.transition(operation.id, 'event-signed', { signedEvent });
+				if (!isSameSession()) throw new Error('Active session changed during reclaim');
+				currentOp = await paymentJournal.transition(currentOp.id, 'event-signed', { signedEvent });
+				operation = currentOp;
 			}
 
-			operation = await publishJournaledEvent(operation);
+			currentOp = await publishJournaledEvent(currentOp);
+			if (!isSameSession()) return;
+			operation = currentOp;
 
 			if (hasSolutions) {
 				await publishEvent(
 					reputationBlueprint({
-						offenderPubkey: accountState.pubkey,
+						offenderPubkey: actingPubkey,
 						taskAddress: bountyAddress,
 						type: 'pledge_retraction',
-						retractionEventId: operation.signedEvent!.id,
+						retractionEventId: currentOp.signedEvent!.id,
 						description: 'Retracted pledge after solutions were submitted'
 					})
 				);
@@ -187,6 +234,7 @@
 					!paymentWritesEnabled ||
 					!financialDataComplete ||
 					!connectivity.online ||
+					!accountState.isAuthenticated ||
 					pledge.pubkey !== accountState.pubkey ||
 					(operation?.signedEvent !== undefined &&
 						operation.signedEvent.pubkey !== accountState.pubkey)}
@@ -208,6 +256,7 @@
 			!paymentWritesEnabled ||
 			!financialDataComplete ||
 			!connectivity.online ||
+			!accountState.isAuthenticated ||
 			pledge.pubkey !== accountState.pubkey}
 		class="text-xs text-destructive transition-colors hover:text-destructive hover:cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
 		aria-label="Reclaim and retract pledge"

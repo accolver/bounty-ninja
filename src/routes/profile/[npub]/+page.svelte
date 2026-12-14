@@ -39,12 +39,16 @@
 	);
 	const validatedPledges = $derived(
 		projectionRegistry.items.flatMap((projection) =>
-			projection.activePledges.filter((pledge) => pledge.pubkey === data.pubkey)
+			projection.financialDataComplete
+				? projection.activePledges.filter((pledge) => pledge.pubkey === data.pubkey)
+				: []
 		)
 	);
 	const validReleases = $derived(
 		projectionRegistry.items.flatMap((projection) =>
-			projection.validPayouts.filter((payout) => payout.pubkey === data.pubkey)
+			projection.financialDataComplete
+				? projection.validPayouts.filter((payout) => payout.pubkey === data.pubkey)
+				: []
 		)
 	);
 	const validatedPledgeAmount = $derived(

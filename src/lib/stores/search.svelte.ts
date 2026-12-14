@@ -1,16 +1,17 @@
-import type { Subscription } from 'rxjs';
-import { take, timeout } from 'rxjs/operators';
+import { timer, type Subscription } from 'rxjs';
+import { filter as rxFilter, take, takeUntil, takeWhile } from 'rxjs/operators';
 import type { NostrEvent } from 'nostr-tools';
 import type { BountySummary } from '$lib/bounty/types';
 import { loadCachedEvents } from '$lib/nostr/cache';
 import { eventStore } from '$lib/nostr/event-store';
-import { ingestEventsFrom } from '$lib/nostr/event-ingestion';
+import { validateIncomingEvent } from '$lib/nostr/event-validator';
 import { pool } from '$lib/nostr/relay-pool';
 import { onlyEvents } from 'applesauce-relay';
 import { parseBountySummary } from '$lib/bounty/helpers';
 import { searchBountiesFilter } from '$lib/bounty/filters';
 import { getSearchRelay } from '$lib/utils/env';
 import { BOUNTY_KIND } from '$lib/bounty/kinds';
+import { SECURITY_LIMITS } from '$lib/utils/security-limits';
 
 /** Timeout in ms for the NIP-50 relay enhancement */
 const SEARCH_RELAY_TIMEOUT = 5_000;
@@ -119,21 +120,34 @@ export class SearchStore {
 	}
 
 	/**
-	 * Async NIP-50 relay search. Merges each result as it arrives so a later
-	 * timeout cannot discard events already received.
+	 * Async NIP-50 relay search. Bounded by EOSE, an overall wall-clock deadline,
+	 * kind verification, and a hard result cap — never admits untrusted search-relay
+	 * events into the shared financial EventStore residency budget.
 	 */
 	#relaySearch(query: string): void {
 		const filter = searchBountiesFilter(query);
+		const maxResults = Math.min(filter.limit ?? 50, SECURITY_LIMITS.maxQueryEvents);
 		const searchRelayUrl = getSearchRelay();
 
 		this.#loading = true;
 
 		try {
 			const relay = pool.relay(searchRelayUrl);
+			let seenRaw = 0;
 
 			this.#relaySubscription = relay
 				.subscription(filter)
-				.pipe(onlyEvents(), ingestEventsFrom('search'), timeout(SEARCH_RELAY_TIMEOUT))
+				.pipe(
+					takeWhile((message) => message !== 'EOSE'),
+					onlyEvents(),
+					takeWhile(() => ++seenRaw <= maxResults),
+					rxFilter((event): event is NostrEvent => {
+						if (!event || typeof event !== 'object') return false;
+						if ((event as NostrEvent).kind !== BOUNTY_KIND) return false;
+						return validateIncomingEvent(event).valid;
+					}),
+					takeUntil(timer(SEARCH_RELAY_TIMEOUT))
+				)
 				.subscribe({
 					next: (event: NostrEvent) => {
 						const summary = parseBountySummary(event);
@@ -154,9 +168,25 @@ export class SearchStore {
 	}
 
 	#mergeResults(current: BountySummary[], incoming: BountySummary[]): BountySummary[] {
-		const existingIds = new Set(current.map((result) => result.id));
-		const additions = incoming.filter((result) => !existingIds.has(result.id));
-		return additions.length > 0 ? [...current, ...additions] : current;
+		if (incoming.length === 0) return current;
+		const byAddress = new Map<string, BountySummary>();
+		for (const item of current) {
+			byAddress.set(`${BOUNTY_KIND}:${item.pubkey}:${item.dTag}`, item);
+		}
+		let changed = false;
+		for (const item of incoming) {
+			const key = `${BOUNTY_KIND}:${item.pubkey}:${item.dTag}`;
+			const existing = byAddress.get(key);
+			if (
+				!existing ||
+				item.createdAt > existing.createdAt ||
+				(item.createdAt === existing.createdAt && item.id < existing.id)
+			) {
+				byAddress.set(key, item);
+				changed = true;
+			}
+		}
+		return changed ? [...byAddress.values()] : current;
 	}
 
 	/** Cancel any in-flight relay subscription */

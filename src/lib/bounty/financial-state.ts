@@ -33,9 +33,9 @@ function deriveProjectedStatus(
 	releaseComplete: boolean
 ): BountyStatus {
 	if (releaseComplete) return 'completed';
+	if (releasedCount > 0) return 'releasing';
 	if (cancelled) return 'cancelled';
 	if (validatedFunding === 0) return 'draft';
-	if (releasedCount > 0) return 'releasing';
 	if (input.bounty.deadline !== null && input.bounty.deadline <= input.now) return 'expired';
 	if (consensusState === 'unique') return 'consensus_reached';
 	if (solutionCount > 0) return 'in_review';
@@ -93,7 +93,7 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 			invalidPledges.push(pledge);
 			continue;
 		}
-		if (!input.globalProofSetComplete) {
+		if (!input.globalProofSetComplete || !input.relatedEventsComplete) {
 			unavailablePledges.push(pledge);
 			continue;
 		}
@@ -139,10 +139,11 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 		.filter((solution) => solution.bountyAddress === bountyAddress)
 		.sort(compareEventOrder);
 	const solutionIds = new Set(solutions.map((solution) => solution.id));
-	const votes = input.votes.filter(
-		(vote) => vote.bountyAddress === bountyAddress && solutionIds.has(vote.solutionId)
-	);
+	const votes = input.votes
+		.filter((vote) => vote.bountyAddress === bountyAddress && solutionIds.has(vote.solutionId))
+		.sort(compareEventOrder);
 	const sortedPayouts = [...input.payouts].sort(compareEventOrder);
+	const earliestBountyRetraction = authorizedBountyRetractions[0] ?? null;
 	const earliestPayoutByPledgeId = new Map<string, Payout>();
 	for (const payout of sortedPayouts) {
 		if (payout.sourcePledgeId && !earliestPayoutByPledgeId.has(payout.sourcePledgeId)) {
@@ -183,15 +184,35 @@ export function projectFinancialState(input: FinancialProjectionInput): Financia
 		const validPayoutByPledgeId = new Map<string, Payout>();
 		let lockedWinner: Solution | null = null;
 		let lockedConsensus: FinancialProjection['consensus'] | null = null;
+		const canEvaluatePayoutConsensus =
+			PROOF_CLAIM_AUTHORIZATION_AVAILABLE && validatedFunding > 0 && input.relatedEventsComplete;
+		let voteCursor = 0;
+		const votesUpToPayout: typeof votes = [];
 		for (const payout of sortedPayouts) {
+			while (voteCursor < votes.length && compareEventOrder(votes[voteCursor], payout) <= 0) {
+				votesUpToPayout.push(votes[voteCursor]);
+				voteCursor++;
+			}
+			const cancelledBeforePayout = Boolean(
+				!lockedWinner &&
+				earliestBountyRetraction &&
+				compareEventOrder(earliestBountyRetraction, payout) <= 0
+			);
 			let consensusAtPayout: FinancialProjection['consensus'] | null = null;
 			let winner: Solution | null;
 			if (lockedWinner) {
 				winner = lockedWinner;
+			} else if (
+				!canEvaluatePayoutConsensus ||
+				cancelledBeforePayout ||
+				!payout.sourcePledgeId ||
+				!activePledgesById.has(payout.sourcePledgeId)
+			) {
+				winner = null;
 			} else {
 				consensusAtPayout = deriveConsensus(
 					solutions,
-					votes.filter((vote) => compareEventOrder(vote, payout) <= 0),
+					votesUpToPayout,
 					votingPowerByPubkey,
 					validatedFunding,
 					input.relatedEventsComplete

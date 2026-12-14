@@ -36,10 +36,15 @@ function createLoader(
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
 	let active = true;
 	let terminal = false;
-	let events = 0;
-	let bytes = 0;
+	const perRelayEvents = new Map<string, number>();
+	const perRelayBytes = new Map<string, number>();
+	const seenEventIds = new Set<string>();
 	const urls = [...new Set(relayUrls.map(safeNormalizeRelayUrl))];
-	for (const url of urls) states[url] = { generation: 0, status: 'loading' };
+	for (const url of urls) {
+		states[url] = { generation: 0, status: 'loading' };
+		perRelayEvents.set(url, 0);
+		perRelayBytes.set(url, 0);
+	}
 	const emit = () => {
 		if (!active) return;
 		const values = Object.values(states);
@@ -126,9 +131,11 @@ function createLoader(
 							return;
 						}
 						if (message[0] !== 'EVENT') return;
-						// Count all attempted events, including duplicates, invalid and off-filter
-						// payloads. No cryptographic work occurs before these query budgets.
-						events++;
+						// Count all attempted events per relay (so multi-relay replication across
+						// honest peers does not divide maxQueryEvents by relay count) plus a
+						// unique-event cap across relays. No crypto runs before these budgets.
+						const relayEvents = (perRelayEvents.get(url) ?? 0) + 1;
+						perRelayEvents.set(url, relayEvents);
 						let size: number;
 						try {
 							size = new TextEncoder().encode(JSON.stringify(message)).byteLength;
@@ -136,10 +143,11 @@ function createLoader(
 							stop(url, 'truncated');
 							return;
 						}
-						bytes += size;
+						const relayBytes = (perRelayBytes.get(url) ?? 0) + size;
+						perRelayBytes.set(url, relayBytes);
 						if (
-							events > SECURITY_LIMITS.maxQueryEvents ||
-							bytes > SECURITY_LIMITS.maxQueryBytes ||
+							relayEvents > SECURITY_LIMITS.maxQueryEvents ||
+							relayBytes > SECURITY_LIMITS.maxQueryBytes ||
 							size > SECURITY_LIMITS.maxRelayMessageBytes
 						) {
 							stop(url, 'truncated');
@@ -157,6 +165,13 @@ function createLoader(
 							}
 							// Shape failures from untrusted JSON must not escape the callback.
 							if (!event || !Array.isArray(event.tags) || !matchFilter(filter, event)) return;
+							if (typeof event.id === 'string' && !seenEventIds.has(event.id)) {
+								seenEventIds.add(event.id);
+								if (seenEventIds.size > SECURITY_LIMITS.maxQueryEvents) {
+									stop(url, 'truncated');
+									return;
+								}
+							}
 							const accepted = ingestEvent(event, 'relay');
 							// Valid-but-not-admitted means residency/capacity loss, not a bad
 							// signature. Such history cannot be declared complete.

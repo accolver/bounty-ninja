@@ -92,16 +92,24 @@ function ensureHooksRegistered(): void {
 
 			if (node.tagName === 'IMG') {
 				const safeUrl = safeEventUrl(node.getAttribute('src'), 'image');
-				if (safeUrl) {
-					node.setAttribute('src', safeUrl);
-					node.setAttribute('referrerpolicy', 'no-referrer');
-					node.setAttribute('loading', 'lazy');
-					node.setAttribute('decoding', 'async');
+				const alt = (node.getAttribute('alt') ?? '').trim();
+				const doc = node.ownerDocument;
+				if (safeUrl && doc) {
+					const label = alt ? `[Image: ${alt}]` : `[Image: ${safeUrl}]`;
+					if (node.closest?.('a')) {
+						const span = doc.createElement('span');
+						span.textContent = label;
+						node.replaceWith(span);
+					} else {
+						const link = doc.createElement('a');
+						link.setAttribute('href', safeUrl);
+						link.setAttribute('target', '_blank');
+						link.setAttribute('rel', 'noopener noreferrer');
+						link.textContent = label;
+						node.replaceWith(link);
+					}
 				} else {
-					node.removeAttribute('src');
-					node.removeAttribute('referrerpolicy');
-					node.removeAttribute('loading');
-					node.removeAttribute('decoding');
+					node.remove();
 				}
 			}
 		});

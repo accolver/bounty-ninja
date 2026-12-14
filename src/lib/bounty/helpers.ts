@@ -11,7 +11,16 @@ import type {
 } from './types';
 import { deriveBountyStatus } from './state-machine';
 import { tallyVotes } from './voting';
-import { BOUNTY_KIND, PAYOUT_SOURCE_MARKER } from './kinds';
+import {
+	BOUNTY_KIND,
+	PAYOUT_KIND,
+	PAYOUT_SOURCE_MARKER,
+	PLEDGE_KIND,
+	REPUTATION_KIND,
+	RETRACTION_KIND,
+	SOLUTION_KIND,
+	VOTE_KIND
+} from './kinds';
 import { validateEventTags } from '$lib/nostr/tag-validator';
 import { getTagValue, getTagValues } from '$lib/nostr/nostr-tags';
 
@@ -49,13 +58,14 @@ function extractTitle(event: NostrEvent): string {
  * Returns null if the event fails tag validation.
  */
 export function parseBountySummary(event: NostrEvent): BountySummary | null {
+	if (event.kind !== BOUNTY_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 	const dTag = getTagValue(event, 'd') ?? '';
 	const title = extractTitle(event);
 	const rewardRaw = getTagValue(event, 'reward');
 	const rewardAmount = rewardRaw ? parseInt(rewardRaw, 10) : 0;
-	const tags = getTagValues(event, 't');
+	const tags = [...new Set(getTagValues(event, 't'))];
 	const expirationRaw = getTagValue(event, 'expiration');
 	const deadline = expirationRaw ? parseInt(expirationRaw, 10) : null;
 
@@ -79,6 +89,7 @@ export function parseBountySummary(event: NostrEvent): BountySummary | null {
  * Returns null if the event fails tag validation.
  */
 export function parsePledge(event: NostrEvent): Pledge | null {
+	if (event.kind !== PLEDGE_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
@@ -107,6 +118,7 @@ export function parsePledge(event: NostrEvent): Pledge | null {
  * Returns null if the event fails tag validation.
  */
 export function parseSolution(event: NostrEvent): Solution | null {
+	if (event.kind !== SOLUTION_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
@@ -142,6 +154,7 @@ export function parseSolution(event: NostrEvent): Solution | null {
  * Returns null if the event fails tag validation.
  */
 export function parseVote(event: NostrEvent): Vote | null {
+	if (event.kind !== VOTE_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
@@ -172,16 +185,23 @@ export function parseVote(event: NostrEvent): Vote | null {
  * @param pledgerPubkeys - Optional set of pubkeys from Kind 7302 events. If provided,
  *   the event pubkey must be in this set. If omitted, authorization is skipped (backward compat).
  */
-export function parsePayout(event: NostrEvent, pledgerPubkeys?: string[]): Payout | null {
+export function parsePayout(
+	event: NostrEvent,
+	pledgerPubkeys?: ReadonlySet<string> | readonly string[]
+): Payout | null {
+	if (event.kind !== PAYOUT_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
 	// Verify payout authorization — pubkey must be a pledger for this bounty
-	if (pledgerPubkeys && !pledgerPubkeys.includes(event.pubkey)) {
-		console.warn(
-			`[helpers] Unauthorized payout event ${event.id}: pubkey ${event.pubkey} is not a pledger for this bounty`
-		);
-		return null;
+	if (pledgerPubkeys) {
+		const isAuthorized =
+			pledgerPubkeys instanceof Set
+				? pledgerPubkeys.has(event.pubkey)
+				: (pledgerPubkeys as readonly string[]).includes(event.pubkey);
+		if (!isAuthorized) {
+			return null;
+		}
 	}
 
 	const bountyAddress = getTagValue(event, 'a') ?? '';
@@ -215,6 +235,7 @@ export function parsePayout(event: NostrEvent, pledgerPubkeys?: string[]): Payou
  * Returns null if the event is missing required tags.
  */
 export function parseRetraction(event: NostrEvent): Retraction | null {
+	if (event.kind !== RETRACTION_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
@@ -246,6 +267,7 @@ export function parseRetraction(event: NostrEvent): Retraction | null {
  * Returns null if the event is missing required tags.
  */
 export function parseReputationEvent(event: NostrEvent): ReputationEvent | null {
+	if (event.kind !== REPUTATION_KIND) return null;
 	const tagResult = validateEventTags(event);
 	if (!tagResult.valid) return null;
 
@@ -302,8 +324,8 @@ export function parseBountyDetail(
 		.map(parseVote)
 		.filter((v): v is Vote => v !== null && v.bountyAddress === bountyAddress);
 
-	// Extract pledger pubkeys for payout/retraction authorization
-	const pledgerPubkeys = pledges.map((p) => p.pubkey);
+	// Extract pledger pubkeys as a Set for O(1) payout/retraction authorization
+	const pledgerPubkeys = new Set(pledges.map((p) => p.pubkey));
 	const pledgePubkeysById = new Map(pledges.map((p) => [p.id, p.pubkey]));
 
 	// Validate payouts — pubkey must be a pledger for this bounty

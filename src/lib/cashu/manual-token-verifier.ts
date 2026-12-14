@@ -113,6 +113,13 @@ async function verifyManualP2PKTokenNow(
 
 		const conditions = [];
 		for (const proof of tokenInfo.proofs) {
+			const hasWitness =
+				typeof proof.witness === 'string'
+					? proof.witness.trim().length > 0
+					: proof.witness !== undefined && proof.witness !== null;
+			if (hasWitness || proof.p2pk_e !== undefined) {
+				throw new ManualTokenError('Token proofs must not include pre-attached spend witnesses');
+			}
 			conditions.push(await inspectP2PKProof(proof.secret));
 		}
 		if (conditions.some((condition) => condition === null)) {

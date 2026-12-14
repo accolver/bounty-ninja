@@ -21,10 +21,13 @@ const {
 	getSearchRelay
 } = await import('$lib/utils/env');
 
+const { setActiveSettingsPubkey, getScopedSettingsKey } = await import('$lib/utils/settings-scope');
+
 describe('env accessors', () => {
 	beforeEach(() => {
 		for (const key of Object.keys(publicEnv)) delete publicEnv[key];
 		localStorage.clear();
+		setActiveSettingsPubkey(null);
 	});
 
 	afterEach(() => {
@@ -43,12 +46,27 @@ describe('env accessors', () => {
 		expect(getDefaultRelays()).toEqual(['ws://127.0.0.1:10547', 'wss://relay.example.com']);
 	});
 
-	it('allows saved loopback relays for a loopback-hosted app', () => {
+	it('allows saved account-scoped loopback relays only for the active authenticated account', () => {
+		const pubkey = 'a'.repeat(64);
+		const scopedKey = getScopedSettingsKey(pubkey)!;
 		localStorage.setItem(
-			'bounty.ninja:settings',
+			scopedKey,
 			JSON.stringify({ relays: ['ws://127.0.0.1:10547', 'ws://127.0.0.1:10548'] })
 		);
+		// Signed out: ignores saved settings and falls back to defaults
+		expect(getDefaultRelays()).not.toEqual(['ws://127.0.0.1:10547', 'ws://127.0.0.1:10548']);
+
+		// Signed in as pubkey: uses account-scoped relays
+		setActiveSettingsPubkey(pubkey);
 		expect(getDefaultRelays()).toEqual(['ws://127.0.0.1:10547', 'ws://127.0.0.1:10548']);
+
+		// Unscoped legacy key is never honored across accounts
+		setActiveSettingsPubkey('b'.repeat(64));
+		localStorage.setItem(
+			'bounty.ninja:settings',
+			JSON.stringify({ relays: ['wss://attacker.example'] })
+		);
+		expect(getDefaultRelays()).not.toContain('wss://attacker.example');
 	});
 
 	it('identifies loopback hostnames including bracketed IPv6 loopback', () => {

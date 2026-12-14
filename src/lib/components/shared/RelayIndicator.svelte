@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { pool, connectDefaultRelays } from '$lib/nostr/relay-pool';
+	import { pool, connectDefaultRelays, resetExhaustedRelays } from '$lib/nostr/relay-pool';
 	import { availability } from '$lib/stores/availability.svelte';
 	import { errorMonitor } from '$lib/stores/error-monitor.svelte';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -30,6 +30,7 @@
 
 	function retryRelays() {
 		availability.checkingRelays(relays.length);
+		resetExhaustedRelays();
 		connectDefaultRelays();
 		setTimeout(updateRelayStatus, 500);
 	}

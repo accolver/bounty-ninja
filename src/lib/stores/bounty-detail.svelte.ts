@@ -34,7 +34,10 @@ import { loadCachedEvents } from '$lib/nostr/cache';
 import { isConfiguredMint, normalizePublicHttpsUrl } from '$lib/utils/network-policy';
 import { incompleteProjection } from '$lib/nostr/financial-coverage';
 import { createMintAccess, revokeMintAccess, type MintAccess } from '$lib/cashu/mint-access';
+import { PROOF_CLAIM_AUTHORIZATION_AVAILABLE } from '$lib/cashu/proof-claim-policy';
 import { SECURITY_LIMITS } from '$lib/utils/security-limits';
+
+const MAX_REBUILD_COALESCE_MS = 1_000;
 
 /**
  * Reactive store for a single bounty's full detail.
@@ -61,6 +64,7 @@ export class BountyDetailStore {
 	#relatedCoverage = $state<FinancialCoverage | null>(null);
 	#globalCoverage = $state<FinancialCoverage | null>(null);
 	#rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+	#rebuildFirstScheduledAt: number | null = null;
 	#rebuilding = false;
 	#rebuildPending = false;
 	#active = false;
@@ -277,14 +281,19 @@ export class BountyDetailStore {
 			})
 		);
 		this.#relaySubs.push(createBountyLoader(kind, pubkey, dTag, relayUrls));
-		this.#relaySubs.push(
-			createGlobalProofOwnershipLoader(relayUrls, (coverage) => {
-				if (generation !== this.#loadGeneration) return;
-				this.#globalCoverage = coverage;
-				this.#globalProofSetComplete = coverage.ready;
-				this.#scheduleRebuild();
-			})
-		);
+		if (PROOF_CLAIM_AUTHORIZATION_AVAILABLE) {
+			this.#relaySubs.push(
+				createGlobalProofOwnershipLoader(relayUrls, (coverage) => {
+					if (generation !== this.#loadGeneration) return;
+					this.#globalCoverage = coverage;
+					this.#globalProofSetComplete = coverage.ready;
+					this.#scheduleRebuild();
+				})
+			);
+		} else {
+			// buildGlobalProofOwnership is a no-op while F2 claim authorization is unavailable.
+			this.#globalProofSetComplete = true;
+		}
 		this.#relaySubs.push(createProfileLoader([pubkey]));
 	}
 
@@ -298,11 +307,19 @@ export class BountyDetailStore {
 		if (this.#projection) this.#projection = incompleteProjection(this.#projection);
 		this.#stale = true;
 		this.#rebuildPending = true;
+		const now = Date.now();
+		if (this.#rebuildFirstScheduledAt === null) {
+			this.#rebuildFirstScheduledAt = now;
+		}
+		const elapsed = now - this.#rebuildFirstScheduledAt;
+		const delay =
+			elapsed >= MAX_REBUILD_COALESCE_MS ? 0 : Math.min(100, MAX_REBUILD_COALESCE_MS - elapsed);
 		if (this.#rebuildTimer) clearTimeout(this.#rebuildTimer);
 		this.#rebuildTimer = setTimeout(() => {
 			this.#rebuildTimer = null;
+			this.#rebuildFirstScheduledAt = null;
 			void this.#drainRebuild();
-		}, 100);
+		}, delay);
 	}
 
 	async #drainRebuild() {
@@ -337,12 +354,16 @@ export class BountyDetailStore {
 			.map(parseRetraction)
 			.filter((item): item is Retraction => item !== null);
 		const votes = [...detail.votesBySolution.values()].flat();
-		const globalPledges = events.globalPledges
-			.map(parsePledge)
-			.filter((item): item is NonNullable<typeof item> => item !== null);
-		const globalPayouts = events.globalPayouts
-			.map((event) => parsePayout(event))
-			.filter((item): item is NonNullable<typeof item> => item !== null);
+		const globalPledges = PROOF_CLAIM_AUTHORIZATION_AVAILABLE
+			? events.globalPledges
+					.map(parsePledge)
+					.filter((item): item is NonNullable<typeof item> => item !== null)
+			: [];
+		const globalPayouts = PROOF_CLAIM_AUTHORIZATION_AVAILABLE
+			? events.globalPayouts
+					.map((event) => parsePayout(event))
+					.filter((item): item is NonNullable<typeof item> => item !== null)
+			: [];
 		const globalProofOwners = await buildGlobalProofOwnership(globalPledges, globalPayouts);
 		if (version !== this.#rebuildVersion) return;
 		const configuredMint = isConfiguredMint(detail.mintUrl, getDefaultMint());
@@ -356,6 +377,9 @@ export class BountyDetailStore {
 		]);
 		if (version !== this.#rebuildVersion) return;
 		const now = Math.floor(Date.now() / 1000);
+		const globalComplete = PROOF_CLAIM_AUTHORIZATION_AVAILABLE
+			? this.#globalProofSetComplete
+			: true;
 		const projected = projectFinancialState({
 			bounty: detail,
 			pledges: detail.pledges,
@@ -367,7 +391,7 @@ export class BountyDetailStore {
 			retractions,
 			relatedEventsComplete: this.#relatedEventsComplete,
 			globalProofOwners,
-			globalProofSetComplete: this.#globalProofSetComplete,
+			globalProofSetComplete: globalComplete,
 			now
 		});
 		const projection = projected.financialDataComplete
@@ -396,9 +420,13 @@ export class BountyDetailStore {
 			clearTimeout(this.#loadingTimer);
 			this.#loadingTimer = null;
 		}
-		if (allowMintContact) {
+		if (
+			allowMintContact &&
+			PROOF_CLAIM_AUTHORIZATION_AVAILABLE &&
+			projection.activePledges.length > 0
+		) {
 			this.#scheduleSpentCheck(
-				events.pledges,
+				projection.activePledges.map((pledge) => pledge.event),
 				[...projection.authorizedRetractions],
 				detail.mintUrl ?? ''
 			);
@@ -473,10 +501,9 @@ export class BountyDetailStore {
 			} catch {
 				// Advisory mint failures must not escape an asynchronous timer callback.
 			} finally {
-				// Cancellation stops this scan, not a wallet load another caller joined.
-				// Its acquisition capability expires after 60s; revoking it while that
-				// shared load is still pending would also reject unrelated joiners.
-				if (access && !controller.signal.aborted) revokeMintAccess(access);
+				// Always revoke this scan's MintAccess capability immediately; mint.ts
+				// assertAnyCallerAuthorized() keeps shared loads running if another caller holds access.
+				if (access) revokeMintAccess(access);
 				if (this.#spentCheckController === controller) this.#spentCheckController = null;
 			}
 
@@ -492,6 +519,7 @@ export class BountyDetailStore {
 		this.#rebuildPending = false;
 		if (this.#rebuildTimer) clearTimeout(this.#rebuildTimer);
 		this.#rebuildTimer = null;
+		this.#rebuildFirstScheduledAt = null;
 		this.#relatedCoverage = null;
 		this.#globalCoverage = null;
 		this.#loadGeneration++;

@@ -14,14 +14,42 @@
 	let loading = $state(true);
 	let refreshGeneration = 0;
 
-	async function refresh(accountPubkey = accountState.pubkey) {
+	function isOwnedByActiveAccount(operation: PaymentOperationRecord, pubkey: string): boolean {
+		const normalized = pubkey.toLowerCase();
+		if (
+			operation.intent.accountPubkey !== undefined &&
+			operation.intent.accountPubkey.toLowerCase() !== normalized
+		) {
+			return false;
+		}
+		if (operation.signedEvent && operation.signedEvent.pubkey.toLowerCase() !== normalized) {
+			return false;
+		}
+		return true;
+	}
+
+	async function refresh(
+		authenticated = accountState.isAuthenticated,
+		accountPubkey = accountState.pubkey
+	) {
 		const generation = ++refreshGeneration;
+		if (!authenticated || !accountPubkey) {
+			operations = [];
+			exportedIds = new Set();
+			acknowledgedIds = new Set();
+			loading = false;
+			return;
+		}
 		try {
-			const next = accountPubkey
-				? await paymentJournal.listPendingForAccount(accountPubkey)
-				: await paymentJournal.listPending();
-			if (generation !== refreshGeneration) return;
-			operations = next;
+			const next = await paymentJournal.listPendingForAccount(accountPubkey);
+			if (
+				generation !== refreshGeneration ||
+				!accountState.isAuthenticated ||
+				accountState.pubkey !== accountPubkey
+			) {
+				return;
+			}
+			operations = next.filter((op) => isOwnedByActiveAccount(op, accountPubkey));
 		} catch {
 			if (generation !== refreshGeneration) return;
 			toastStore.error('Payment recovery data could not be loaded');
@@ -30,13 +58,21 @@
 		}
 	}
 
-	// The panel mounts before sign-in; reload when the active account changes.
+	// The panel mounts before sign-in; reload when authentication or active account changes.
 	$effect(() => {
+		const authenticated = accountState.isAuthenticated;
 		const accountPubkey = accountState.pubkey;
-		void refresh(accountPubkey);
+		void refresh(authenticated, accountPubkey);
 	});
 
 	function exportRecovery(operation: PaymentOperationRecord) {
+		if (
+			!accountState.isAuthenticated ||
+			!accountState.pubkey ||
+			!isOwnedByActiveAccount(operation, accountState.pubkey)
+		) {
+			return;
+		}
 		const blob = new Blob([JSON.stringify(operation, null, 2)], {
 			type: 'application/json'
 		});
@@ -51,7 +87,11 @@
 	}
 
 	async function acknowledge(operation: PaymentOperationRecord) {
+		const activePubkey = accountState.pubkey;
 		if (
+			!accountState.isAuthenticated ||
+			!activePubkey ||
+			!isOwnedByActiveAccount(operation, activePubkey) ||
 			acknowledgingIds.has(operation.id) ||
 			!exportedIds.has(operation.id) ||
 			!acknowledgedIds.has(operation.id)
@@ -60,7 +100,7 @@
 		}
 		acknowledgingIds = new Set([...acknowledgingIds, operation.id]);
 		try {
-			await paymentJournal.acknowledgeRecovery(operation.id);
+			await paymentJournal.acknowledgeRecovery(operation.id, activePubkey);
 			await refresh();
 			toastStore.success('Recovery responsibility acknowledged');
 		} catch {
@@ -74,10 +114,12 @@
 
 	async function retryExactEvent(operation: PaymentOperationRecord) {
 		if (
+			!accountState.isAuthenticated ||
+			!accountState.pubkey ||
 			!arePaymentWritesEnabled() ||
 			retryingIds.has(operation.id) ||
 			!operation.signedEvent ||
-			operation.signedEvent.pubkey !== accountState.pubkey
+			operation.signedEvent.pubkey.toLowerCase() !== accountState.pubkey.toLowerCase()
 		) {
 			return;
 		}

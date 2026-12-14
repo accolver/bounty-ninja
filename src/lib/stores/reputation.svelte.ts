@@ -21,6 +21,15 @@ export class ReputationStore {
 		this.#cache = updated;
 	}
 
+	/** Recompute reputation for a set of active pubkeys in a single batched state update. */
+	replaceAll(pubkeys: Iterable<string>, projections: readonly ReputationProjection[]): void {
+		const next = new Map<string, ReputationScore>();
+		for (const pubkey of pubkeys) {
+			next.set(pubkey, deriveReputation(pubkey, projections));
+		}
+		this.#cache = next;
+	}
+
 	destroy(): void {
 		this.#cache = new Map();
 	}

@@ -20,9 +20,12 @@ import {
 	resetEventFactory,
 	setBunkerSigner,
 	clearBunkerSigner,
-	getBunkerSigner
+	getBunkerSigner,
+	setSignerMismatchHandler
 } from './signer.svelte';
 import { pool } from './relay-pool';
+import { getDefaultRelays } from '$lib/utils/env';
+import { setActiveSettingsPubkey } from '$lib/utils/settings-scope';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -108,6 +111,54 @@ export class AccountState {
 	/** Monotonic counter used to cancel superseded async auth flows. */
 	private authGeneration = 0;
 
+	/** Pending bunker signer tracked during connect so logout/cancellation can close it immediately. */
+	private pendingBunkerSigner: NostrConnectSigner | null = null;
+
+	/** Relays added for a NIP-46 bunker session so they can be removed from the pool on teardown. */
+	private bunkerRelays = new Set<string>();
+
+	private async closePendingBunkerSigner(): Promise<void> {
+		const pending = this.pendingBunkerSigner;
+		this.pendingBunkerSigner = null;
+		await closeSignerQuietly(pending);
+	}
+
+	private removeBunkerRelaysFromPool(): void {
+		if (this.bunkerRelays.size === 0) return;
+		const defaultRelays = new Set<string>();
+		try {
+			const defaults = typeof getDefaultRelays === 'function' ? getDefaultRelays() : [];
+			for (const url of defaults) {
+				defaultRelays.add(url.replace(/\/+$/, ''));
+			}
+		} catch {
+			// Ignore env lookup failures in partial test mocks
+		}
+		for (const relayUrl of this.bunkerRelays) {
+			const normalized = relayUrl.replace(/\/+$/, '');
+			if (!defaultRelays.has(normalized) && typeof pool.remove === 'function') {
+				try {
+					pool.remove(relayUrl);
+				} catch {
+					// Ignore pool cleanup errors
+				}
+			}
+		}
+		this.bunkerRelays.clear();
+	}
+
+	/** Tear down active account state when a signer mismatch occurs mid-session. */
+	revokeActiveSession(): void {
+		this.authGeneration += 1;
+		this.pubkey = null;
+		this.loginMethod = null;
+		this.loading = false;
+		this.bunkerConnecting = false;
+		setActiveSettingsPubkey(null);
+		void this.closePendingBunkerSigner();
+		this.removeBunkerRelaysFromPool();
+	}
+
 	/** NIP-19 encoded npub derived from the hex pubkey */
 	get npub(): string | null {
 		if (!this.pubkey) return null;
@@ -161,13 +212,18 @@ export class AccountState {
 		this.error = null;
 		this.loading = true;
 		this.bunkerConnecting = false;
+		this.loginMethod = null;
+		this.pubkey = null;
+		setActiveSettingsPubkey(null);
+		signerState.clearReady();
+		resetEventFactory();
 
 		try {
+			await this.closePendingBunkerSigner();
 			await clearBunkerSigner(true);
+			this.removeBunkerRelaysFromPool();
 			if (generation !== this.authGeneration) return;
 			resetEventFactory();
-			signerState.clearReady();
-			this.pubkey = null;
 			if (!signerState.available && !window.nostr) {
 				this.error = {
 					type: 'no-extension',
@@ -191,6 +247,7 @@ export class AccountState {
 			this.pubkey = normalized;
 			this.rememberedPubkey = normalized;
 			this.loginMethod = 'nip07';
+			setActiveSettingsPubkey(normalized);
 			signerState.setReady(normalized, 'nip07');
 			this.persistSession();
 		} catch (err) {
@@ -224,14 +281,24 @@ export class AccountState {
 		this.error = null;
 		this.bunkerConnecting = true;
 		this.loading = true;
+		this.loginMethod = null;
 		signerState.clearReady();
 		this.pubkey = null;
+		setActiveSettingsPubkey(null);
+		resetEventFactory();
 
 		let signer: NostrConnectSigner | null = null;
 		let committed = false;
 		let secretForRedaction: string | undefined;
 
 		try {
+			// Always discard any previous or in-flight bunker signer before validation can return
+			await this.closePendingBunkerSigner();
+			await clearBunkerSigner(true);
+			this.removeBunkerRelaysFromPool();
+			if (generation !== this.authGeneration) return;
+			resetEventFactory();
+
 			if (!trimmedUri.startsWith('bunker://')) {
 				this.error = {
 					type: 'bunker-error',
@@ -260,8 +327,27 @@ export class AccountState {
 			}
 
 			secretForRedaction = parsedUrl.searchParams.get('secret') ?? undefined;
-			const relays = parsedUrl.searchParams.getAll('relay');
-			if (relays.length === 0) {
+			const queryRelays = parsedUrl.searchParams.getAll('relay');
+			if (queryRelays.length === 0) {
+				this.error = {
+					type: 'bunker-error',
+					message: 'Bunker URI must include at least one valid relay.'
+				};
+				return;
+			}
+
+			const parsed = NostrConnectSigner.parseBunkerURI(trimmedUri);
+			if (parsed.secret) secretForRedaction = parsed.secret;
+			if (typeof parsed.remote !== 'string' || !/^[0-9a-f]{64}$/i.test(parsed.remote)) {
+				this.error = {
+					type: 'bunker-error',
+					message: 'Invalid bunker remote signer public key.'
+				};
+				return;
+			}
+
+			const rawRelays = Array.from(new Set([...queryRelays, ...(parsed.relays ?? [])]));
+			if (rawRelays.length === 0) {
 				this.error = {
 					type: 'bunker-error',
 					message: 'Bunker URI must include at least one valid relay.'
@@ -270,59 +356,62 @@ export class AccountState {
 			}
 
 			const isLoopback = isLoopbackHost();
-			for (const relay of relays) {
+			const validatedRelays: string[] = [];
+			for (const relay of rawRelays) {
 				const validation = isValidRelayUrl(relay, {
 					allowPrivate: isLoopback,
 					allowInsecureLocal: isLoopback
 				});
-				if (!validation.valid) {
+				if (!validation.valid || !validation.normalized) {
 					this.error = {
 						type: 'bunker-error',
 						message: `Invalid bunker relay URL: ${validation.error ?? 'disallowed relay'}`
 					};
 					return;
 				}
+				validatedRelays.push(validation.normalized);
 			}
-
-			// Always discard any previous bunker signer when connecting with a new URI
-			await clearBunkerSigner(true);
-			if (generation !== this.authGeneration) return;
-			resetEventFactory();
 
 			// Set static pool so NostrConnectSigner can communicate over relays
 			NostrConnectSigner.pool = pool;
 
-			signer = await NostrConnectSigner.fromBunkerURI(trimmedUri, {
-				permissions: NostrConnectSigner.buildSigningPermissions([
-					BOUNTY_KIND,
-					SOLUTION_KIND,
-					PLEDGE_KIND,
-					VOTE_KIND,
-					PAYOUT_KIND,
-					RETRACTION_KIND,
-					REPUTATION_KIND
-				])
+			const permissions = NostrConnectSigner.buildSigningPermissions([
+				BOUNTY_KIND,
+				SOLUTION_KIND,
+				PLEDGE_KIND,
+				VOTE_KIND,
+				PAYOUT_KIND,
+				RETRACTION_KIND,
+				REPUTATION_KIND
+			]);
+
+			// Construct NostrConnectSigner directly with an explicit onAuth that rejects auth_url
+			// challenges so applesauce-signers' defaultHandleAuth (window.open) can never execute.
+			signer = new NostrConnectSigner({
+				relays: validatedRelays,
+				remote: parsed.remote,
+				secret: parsed.secret,
+				onAuth: async () => {
+					throw new Error('Remote bunker auth_url challenges are disabled for security.');
+				}
 			});
+			this.pendingBunkerSigner = signer;
+			for (const relayUrl of validatedRelays) {
+				this.bunkerRelays.add(relayUrl);
+			}
+
+			await withTimeout(signer.open(), BUNKER_CONNECT_TIMEOUT_MS);
 			if (generation !== this.authGeneration) {
 				await closeSignerQuietly(signer);
+				if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
 				signer = null;
 				return;
 			}
 
-			await signer.open();
+			await withTimeout(signer.connect(parsed.secret, permissions), BUNKER_CONNECT_TIMEOUT_MS);
 			if (generation !== this.authGeneration) {
 				await closeSignerQuietly(signer);
-				signer = null;
-				return;
-			}
-
-			// Extract secret from URI for connect call
-			const parsed = NostrConnectSigner.parseBunkerURI(trimmedUri);
-			if (parsed.secret) secretForRedaction = parsed.secret;
-
-			await withTimeout(signer.connect(parsed.secret), BUNKER_CONNECT_TIMEOUT_MS);
-			if (generation !== this.authGeneration) {
-				await closeSignerQuietly(signer);
+				if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
 				signer = null;
 				return;
 			}
@@ -330,12 +419,15 @@ export class AccountState {
 			const pubkey = await withTimeout(signer.getPublicKey(), BUNKER_CONNECT_TIMEOUT_MS);
 			if (generation !== this.authGeneration) {
 				await closeSignerQuietly(signer);
+				if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
 				signer = null;
 				return;
 			}
 
 			if (typeof pubkey !== 'string' || !/^[0-9a-f]{64}$/i.test(pubkey)) {
 				await closeSignerQuietly(signer);
+				if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
+				this.removeBunkerRelaysFromPool();
 				signer = null;
 				this.error = {
 					type: 'bunker-error',
@@ -345,6 +437,7 @@ export class AccountState {
 			}
 
 			// Store signer for EventFactory
+			if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
 			setBunkerSigner(signer);
 			committed = true;
 			resetEventFactory();
@@ -353,11 +446,14 @@ export class AccountState {
 			this.pubkey = normalized;
 			this.rememberedPubkey = normalized;
 			this.loginMethod = 'bunker';
+			setActiveSettingsPubkey(normalized);
 			signerState.setReady(normalized, 'bunker');
 			this.persistSession();
 		} catch (err) {
 			if (signer && !committed) {
+				if (this.pendingBunkerSigner === signer) this.pendingBunkerSigner = null;
 				await closeSignerQuietly(signer);
+				this.removeBunkerRelaysFromPool();
 			}
 			if (generation !== this.authGeneration) return;
 			if (err instanceof Error && err.message === 'timeout') {
@@ -380,19 +476,24 @@ export class AccountState {
 	}
 
 	/**
-	 * Logout — clear pubkey and session data.
-	 * Any remote signer connection is closed and discarded.
+	 * Logout — clear pubkey, remembered account, and session data.
+	 * Any remote signer connection (active or in-flight) is closed and discarded.
 	 */
 	async logout(): Promise<void> {
 		const generation = ++this.authGeneration;
 		this.pubkey = null;
+		this.rememberedPubkey = null;
+		setActiveSettingsPubkey(null);
 		signerState.clearReady();
 		this.error = null;
 		this.loginMethod = null;
 		this.loading = false;
 		this.bunkerConnecting = false;
 		resetEventFactory();
+		this.persistSession();
+		await this.closePendingBunkerSigner();
 		await clearBunkerSigner(true);
+		this.removeBunkerRelaysFromPool();
 		if (generation === this.authGeneration) {
 			resetEventFactory();
 		}
@@ -407,10 +508,17 @@ export class AccountState {
 		this.error = null;
 		this.loading = true;
 		this.bunkerConnecting = true;
+		this.pubkey = null;
+		this.loginMethod = null;
+		setActiveSettingsPubkey(null);
+		signerState.clearReady();
+		resetEventFactory();
 
 		try {
 			const signer = getBunkerSigner();
 			if (!signer || !signer.isConnected) {
+				await clearBunkerSigner(true);
+				this.removeBunkerRelaysFromPool();
 				this.error = {
 					type: 'bunker-error',
 					message: 'No active bunker connection. Please enter a new bunker:// URI.'
@@ -422,6 +530,8 @@ export class AccountState {
 			if (generation !== this.authGeneration) return;
 
 			if (typeof pubkey !== 'string' || !/^[0-9a-f]{64}$/i.test(pubkey)) {
+				await clearBunkerSigner(true);
+				this.removeBunkerRelaysFromPool();
 				this.error = {
 					type: 'bunker-error',
 					message: 'Remote signer returned an invalid public key.'
@@ -430,6 +540,8 @@ export class AccountState {
 			}
 			const normalized = pubkey.toLowerCase();
 			if (this.rememberedPubkey && normalized !== this.rememberedPubkey) {
+				await clearBunkerSigner(true);
+				this.removeBunkerRelaysFromPool();
 				this.error = {
 					type: 'mismatch',
 					message: 'The connected signer does not control the remembered account.'
@@ -442,10 +554,13 @@ export class AccountState {
 			this.pubkey = normalized;
 			this.rememberedPubkey = normalized;
 			this.loginMethod = 'bunker';
+			setActiveSettingsPubkey(normalized);
 			signerState.setReady(normalized, 'bunker');
 			this.persistSession();
 		} catch {
 			if (generation !== this.authGeneration) return;
+			await clearBunkerSigner(true);
+			this.removeBunkerRelaysFromPool();
 			this.error = {
 				type: 'bunker-error',
 				message: 'Bunker connection is no longer active. Please enter a new bunker:// URI.'
@@ -466,6 +581,7 @@ export class AccountState {
 		const generation = ++this.authGeneration;
 		this.pubkey = null;
 		this.rememberedPubkey = null;
+		setActiveSettingsPubkey(null);
 		signerState.clearReady();
 		this.loginMethod = null;
 		this.error = null;
@@ -473,7 +589,9 @@ export class AccountState {
 		this.bunkerConnecting = false;
 		resetEventFactory();
 		this.persistSession();
+		await this.closePendingBunkerSigner();
 		await clearBunkerSigner(true);
+		this.removeBunkerRelaysFromPool();
 		if (generation === this.authGeneration) {
 			resetEventFactory();
 		}
@@ -481,3 +599,4 @@ export class AccountState {
 }
 
 export const accountState = new AccountState();
+setSignerMismatchHandler(() => accountState.revokeActiveSession());

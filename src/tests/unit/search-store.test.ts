@@ -58,9 +58,14 @@ vi.mock('applesauce-relay', () => ({
 }));
 
 const signingKey = generateSecretKey();
-function makeBountyEvent(title: string, topicTags: string[] = ['development']): NostrEvent {
+let bountySeq = 0;
+function makeBountyEvent(
+	title: string,
+	topicTags: string[] = ['development'],
+	dTag = `test-d-tag-${++bountySeq}`
+): NostrEvent {
 	const eventTags: string[][] = [
-		['d', 'test-d-tag'],
+		['d', dTag],
 		['title', title],
 		['reward', '1000']
 	];

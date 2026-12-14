@@ -174,7 +174,7 @@
 				{/if}
 				{#if detail.tags.length > 0}
 					<div class="flex items-center gap-1.5" aria-label="Bounty tags">
-						{#each detail.tags as tag (tag)}
+						{#each [...new Set(detail.tags)] as tag (tag)}
 							<span
 								class="inline-block rounded-full border border-muted-foreground bg-transparent px-2 py-0.5 text-xs text-muted-foreground"
 							>

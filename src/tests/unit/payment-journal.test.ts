@@ -182,12 +182,52 @@ describe('PaymentOperationJournal', () => {
 		await journal.create({ ...intent, accountPubkey: accountX }, 'owned-x');
 		await journal.create({ ...intent, accountPubkey: accountY }, 'owned-y');
 		await journal.create(intent, 'legacy');
+		await journal.create(intent, 'legacy-signed-y');
+		await journal.transition('legacy-signed-y', 'spending');
+		await journal.transition('legacy-signed-y', 'outputs-created', {
+			recovery: { token: 'cashuBrecovery' }
+		});
+		await journal.transition('legacy-signed-y', 'event-signed', {
+			signedEvent: { ...signedEvent, pubkey: accountY }
+		});
 
 		const xIds = (await journal.listPendingForAccount(accountX)).map((record) => record.id).sort();
 		const yIds = (await journal.listPendingForAccount(accountY)).map((record) => record.id).sort();
 		expect(xIds).toEqual(['legacy', 'owned-x']);
-		expect(yIds).toEqual(['legacy', 'owned-y']);
+		expect(yIds).toEqual(['legacy', 'legacy-signed-y', 'owned-y']);
 		await expect(journal.listPendingForAccount('not-a-key')).rejects.toThrow('valid account');
+	});
+
+	it('enforces account ownership when acknowledging recovery with an account pubkey', async () => {
+		const accountX = 'a'.repeat(64);
+		const accountY = 'b'.repeat(64);
+		await journal.create({ ...intent, accountPubkey: accountX }, 'owned-x');
+		await expect(journal.acknowledgeRecovery('owned-x', 'not-a-key')).rejects.toThrow(
+			'valid account public key'
+		);
+		await expect(journal.acknowledgeRecovery('owned-x', accountY)).rejects.toThrow(
+			'another account'
+		);
+		await expect(journal.acknowledgeRecovery('owned-x', accountX)).resolves.toMatchObject({
+			status: 'failed',
+			recoveryAcknowledgedAt: expect.any(Number)
+		});
+
+		await journal.create(intent, 'legacy-signed-y');
+		await journal.transition('legacy-signed-y', 'spending');
+		await journal.transition('legacy-signed-y', 'outputs-created', {
+			recovery: { token: 'cashuBrecovery' }
+		});
+		await journal.transition('legacy-signed-y', 'event-signed', {
+			signedEvent: { ...signedEvent, pubkey: accountY }
+		});
+		await expect(journal.acknowledgeRecovery('legacy-signed-y', accountX)).rejects.toThrow(
+			'signed recovery record belonging to another account'
+		);
+		await expect(journal.acknowledgeRecovery('legacy-signed-y', accountY)).resolves.toMatchObject({
+			status: 'failed',
+			recoveryAcknowledgedAt: expect.any(Number)
+		});
 	});
 
 	it('requires explicit acknowledgement and retains the terminal recovery record', async () => {

@@ -46,7 +46,7 @@ describe('MarkdownViewer sanitization boundary', () => {
 		await unmount(component);
 	});
 
-	it('strips class/id attributes and hardens rendered images', async () => {
+	it('strips class/id attributes and converts remote images to opt-in links', async () => {
 		const component = await renderContent(
 			'<div class="fixed inset-0 z-50" id="overlay">Overlay</div><img src="https://example.com/pic.png" alt="pic"><img src="https://127.0.0.1/private.png" alt="priv">'
 		);
@@ -54,13 +54,12 @@ describe('MarkdownViewer sanitization boundary', () => {
 		expect(overlay?.hasAttribute('class')).toBe(false);
 		expect(overlay?.hasAttribute('id')).toBe(false);
 
-		const images = document.querySelectorAll('.markdown-viewer img');
-		expect(images).toHaveLength(2);
-		expect(images[0].getAttribute('src')).toBe('https://example.com/pic.png');
-		expect(images[0].getAttribute('referrerpolicy')).toBe('no-referrer');
-		expect(images[0].getAttribute('loading')).toBe('lazy');
-		expect(images[0].getAttribute('decoding')).toBe('async');
-		expect(images[1].hasAttribute('src')).toBe(false);
+		expect(document.querySelectorAll('.markdown-viewer img')).toHaveLength(0);
+		const links = document.querySelectorAll('.markdown-viewer a');
+		expect(links).toHaveLength(1);
+		expect(links[0].getAttribute('href')).toBe('https://example.com/pic.png');
+		expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+		expect(links[0].textContent).toBe('[Image: pic]');
 		await unmount(component);
 	});
 });

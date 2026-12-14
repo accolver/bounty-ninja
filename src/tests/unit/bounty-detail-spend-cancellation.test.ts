@@ -1,7 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NostrEvent } from 'nostr-tools';
 
-const mocks = vi.hoisted(() => ({ decode: vi.fn(), states: vi.fn(), wallet: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	authorizationAvailable: true,
+	decode: vi.fn(),
+	states: vi.fn(),
+	wallet: vi.fn(),
+	related: [] as Array<
+		(coverage: { status: 'ready'; ready: boolean; relays: Record<string, never> }) => void
+	>,
+	global: [] as Array<
+		(coverage: { status: 'ready'; ready: boolean; relays: Record<string, never> }) => void
+	>
+}));
+vi.mock('$lib/cashu/proof-claim-policy', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/cashu/proof-claim-policy')>()),
+	get PROOF_CLAIM_AUTHORIZATION_AVAILABLE() {
+		return mocks.authorizationAvailable;
+	}
+}));
 vi.mock('$lib/nostr/event-store', async () => {
 	const { EventStore } = await import('applesauce-core');
 	return { eventStore: new EventStore({ verifyEvent: () => true }) };
@@ -19,12 +36,47 @@ vi.mock('$lib/nostr/loaders/profile-loader', () => ({
 	createProfileLoader: () => ({ unsubscribe() {} })
 }));
 vi.mock('$lib/nostr/loaders/related-events-loader', () => ({
-	createRelatedEventsLoader: () => ({ unsubscribe() {} }),
-	createGlobalProofOwnershipLoader: () => ({ unsubscribe() {} })
+	createRelatedEventsLoader: (
+		_address: string,
+		_relays: string[],
+		cb: (coverage: { status: 'ready'; ready: boolean; relays: Record<string, never> }) => void
+	) => {
+		mocks.related.push(cb);
+		return { unsubscribe() {} };
+	},
+	createGlobalProofOwnershipLoader: (
+		_relays: string[],
+		cb: (coverage: { status: 'ready'; ready: boolean; relays: Record<string, never> }) => void
+	) => {
+		mocks.global.push(cb);
+		return { unsubscribe() {} };
+	}
 }));
 vi.mock('$lib/cashu/financial-verifier', () => ({
-	buildGlobalProofOwnership: async () => new Map(),
-	verifyPledgesForBounty: async () => new Map(),
+	buildGlobalProofOwnership: async (pledges: Array<{ id: string }>) =>
+		new Map(pledges.map((p) => [`proof-${p.id}`, p.id])),
+	verifyPledgesForBounty: async (
+		_bounty: unknown,
+		pledges: Array<{ id: string; amount: number }>
+	) =>
+		new Map(
+			pledges.map((p) => [
+				p.id,
+				{
+					pledgeId: p.id,
+					status: 'valid',
+					policyVersion: 2,
+					checkedAt: Math.floor(Date.now() / 1000),
+					validUntil: Math.floor(Date.now() / 1000) + 300,
+					normalizedMint: 'https://mint.test',
+					decodedAmount: p.amount,
+					proofIdentities: [`proof-${p.id}`],
+					issuanceAuthentic: true,
+					proofState: 'unspent',
+					reasons: []
+				}
+			])
+		),
 	verifyPayoutsForBounty: async () => new Map()
 }));
 vi.mock('$lib/cashu/token', () => ({ decodeToken: mocks.decode }));
@@ -65,6 +117,9 @@ describe('live detail-store spend scan cancellation', () => {
 	let detail: BountyDetailStore;
 	beforeEach(() => {
 		vi.useFakeTimers();
+		mocks.authorizationAvailable = true;
+		mocks.related.length = 0;
+		mocks.global.length = 0;
 		for (const item of eventStore.getByFilters({})) eventStore.remove(item.id);
 		mocks.decode.mockReset().mockResolvedValue({
 			mint: 'https://mint.test',
@@ -95,6 +150,9 @@ describe('live detail-store spend scan cancellation', () => {
 			eventStore.add(event(7302, 'first', 3));
 			eventStore.add(event(7302, 'first', 2));
 			detail.load(`37300:${pubkey}:first`, 37300, pubkey, 'first');
+			await vi.advanceTimersByTimeAsync(110);
+			mocks.related.at(-1)?.({ status: 'ready', ready: true, relays: {} });
+			mocks.global.at(-1)?.({ status: 'ready', ready: true, relays: {} });
 			await vi.advanceTimersByTimeAsync(3_200);
 			expect(mocks.states).toHaveBeenCalledTimes(1);
 			expect(mocks.decode).toHaveBeenCalledTimes(1);

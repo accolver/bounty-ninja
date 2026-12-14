@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { config, storageKey } from '$lib/config';
+	import { config } from '$lib/config';
+	import { getScopedSettingsKey } from '$lib/utils/settings-scope';
 	import { accountState } from '$lib/nostr/account.svelte';
 	import LoginButton from '$lib/components/auth/LoginButton.svelte';
 	import ErrorBoundary from '$lib/components/shared/ErrorBoundary.svelte';
@@ -23,13 +24,13 @@
 	} from '$lib/nostr/cache-settings';
 	import { scheduleEviction } from '$lib/nostr/cache-eviction';
 
-	const SETTINGS_KEY = storageKey('settings');
-
-	/** Load settings from localStorage with safe shape validation and fallback */
-	function loadSettings(): { relays: string[]; mint: string } {
+	/** Load account-scoped settings from localStorage with safe shape validation and fallback */
+	function loadSettings(pubkey = accountState.pubkey): { relays: string[]; mint: string } {
 		const fallback = { relays: getDefaultRelays(), mint: getDefaultMint() };
 		try {
-			const raw = localStorage.getItem(SETTINGS_KEY);
+			const key = getScopedSettingsKey(pubkey);
+			if (!key) return fallback;
+			const raw = localStorage.getItem(key);
 			if (!raw) return fallback;
 			const parsed: unknown = JSON.parse(raw);
 			if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -53,16 +54,24 @@
 		return fallback;
 	}
 
-	/** Persist settings to localStorage */
-	function saveSettings(settings: { relays: string[]; mint: string }) {
+	/** Persist account-scoped settings to localStorage */
+	function saveSettings(next: { relays: string[]; mint: string }) {
+		if (!accountState.isAuthenticated || !accountState.pubkey) return;
+		const key = getScopedSettingsKey(accountState.pubkey);
+		if (!key) return;
 		try {
-			localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+			localStorage.setItem(key, JSON.stringify(next));
 		} catch {
 			toastStore.error('Settings could not be saved — storage full');
 		}
 	}
 
 	let settings = $state(loadSettings());
+
+	$effect(() => {
+		const pubkey = accountState.isAuthenticated ? accountState.pubkey : null;
+		settings = loadSettings(pubkey);
+	});
 	let newRelay = $state('');
 	let relayError = $state<string | null>(null);
 	let mintError = $state<string | null>(null);
@@ -128,10 +137,11 @@
 	}
 
 	function removeRelay(url: string) {
-		if (settings.relays.length <= 1) {
-			if (!confirm('Removing all relays will prevent the app from loading data. Continue?')) {
-				return;
-			}
+		if (settings.relays.length <= config.nostr.minFinancialEoseRelays) {
+			toastStore.error(
+				`At least ${config.nostr.minFinancialEoseRelays} relays are required for financial verification`
+			);
+			return;
 		}
 		settings.relays = settings.relays.filter((r: string) => r !== url);
 		saveSettings(settings);

@@ -22,7 +22,8 @@ vi.mock('$lib/nostr/account.svelte', () => ({
 }));
 vi.mock('$lib/nostr/signer.svelte', () => ({
 	signEventTemplate: mocks.sign,
-	publishEvent: vi.fn()
+	publishEvent: vi.fn(),
+	signerState: { ready: true, pubkey: 'a'.repeat(64), generation: 1 }
 }));
 vi.mock('$lib/cashu/payment-journal', () => ({
 	paymentJournal: {

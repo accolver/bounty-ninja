@@ -17,9 +17,10 @@
 		})
 	);
 
-	/** Show at most 3 tags, indicate overflow */
-	const visibleTags = $derived(bounty.tags.slice(0, 3));
-	const overflowCount = $derived(Math.max(0, bounty.tags.length - 3));
+	/** Deduplicate and show at most 3 tags, indicate overflow */
+	const uniqueTags = $derived([...new Set(bounty.tags)]);
+	const visibleTags = $derived(uniqueTags.slice(0, 3));
+	const overflowCount = $derived(Math.max(0, uniqueTags.length - 3));
 </script>
 
 <article

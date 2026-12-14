@@ -34,10 +34,27 @@ class FinancialRelayPool extends RelayPool {
 		this.relays$.next(this.relays);
 		return relay;
 	}
+
+	/** Evict transport-exhausted FinancialRelay singletons so user-initiated retry can recover. */
+	resetExhaustedRelays(): number {
+		let removed = 0;
+		for (const [url, relay] of [...this.relays.entries()]) {
+			if (relay instanceof FinancialRelay && relay.transportExhausted) {
+				this.remove(url);
+				removed++;
+			}
+		}
+		return removed;
+	}
 }
 
 /** Singleton RelayPool — manages all relay WebSocket connections */
 export const pool = new FinancialRelayPool();
+
+/** Evict any transport-exhausted relays from the singleton pool before reconnecting. */
+export function resetExhaustedRelays(): number {
+	return pool.resetExhaustedRelays();
+}
 
 /**
  * Process an incoming relay event: validate signature then add to EventStore.

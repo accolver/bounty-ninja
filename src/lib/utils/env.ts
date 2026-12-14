@@ -1,8 +1,7 @@
 import { env } from '$env/dynamic/public';
-import { config, storageKey } from '$lib/config';
+import { config } from '$lib/config';
 import { isValidRelayUrl } from '$lib/utils/relay-validation';
-
-const SETTINGS_KEY = storageKey('settings');
+import { getScopedSettingsKey } from '$lib/utils/settings-scope';
 
 function normalizeRelayList(
 	relays: string[],
@@ -25,16 +24,17 @@ export function isLoopbackApp(): boolean {
 
 /**
  * Returns all relay WebSocket URLs the app should connect to.
- * Checks localStorage first (user may have customized via Settings page),
+ * Checks account-scoped localStorage settings for the active authenticated user first,
  * then falls back to PUBLIC_DEFAULT_RELAYS env var.
  */
 export function getDefaultRelays(): string[] {
 	const allowLocalRelays = isLoopbackApp();
 
-	// Check user-saved settings first
+	// Check active authenticated account's saved settings only (never unscoped settings)
 	try {
-		if (typeof localStorage !== 'undefined') {
-			const raw = localStorage.getItem(SETTINGS_KEY);
+		const scopedKey = getScopedSettingsKey();
+		if (scopedKey && typeof localStorage !== 'undefined') {
+			const raw = localStorage.getItem(scopedKey);
 			if (raw) {
 				const parsed = JSON.parse(raw);
 				if (Array.isArray(parsed.relays) && parsed.relays.length > 0) {
@@ -42,7 +42,8 @@ export function getDefaultRelays(): string[] {
 						parsed.relays.filter((url: unknown): url is string => typeof url === 'string'),
 						{ allowPrivate: allowLocalRelays, allowInsecureLocal: allowLocalRelays }
 					);
-					if (validRelays.length > 0) return validRelays;
+					const minRelays = allowLocalRelays ? 1 : config.nostr.minFinancialEoseRelays;
+					if (validRelays.length >= minRelays) return validRelays;
 				}
 			}
 		}

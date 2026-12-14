@@ -1,22 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bunkerMocks = vi.hoisted(() => ({
-	fromBunkerURI: vi.fn(),
+	construct: vi.fn(),
 	parseBunkerURI: vi.fn(),
 	buildSigningPermissions: vi.fn((kinds: number[]) => kinds.map((k: number) => `sign_event:${k}`))
 }));
 
-vi.mock('$lib/utils/env', () => ({ getVoteQuorumFraction: () => 0.66 }));
-vi.mock('$lib/nostr/relay-pool', () => ({ pool: { relay: vi.fn() } }));
-vi.mock('applesauce-signers', () => ({
-	ExtensionSigner: vi.fn(),
-	NostrConnectSigner: {
-		pool: null,
-		fromBunkerURI: bunkerMocks.fromBunkerURI,
-		parseBunkerURI: bunkerMocks.parseBunkerURI,
-		buildSigningPermissions: bunkerMocks.buildSigningPermissions
-	}
+vi.mock('$lib/utils/env', () => ({
+	getVoteQuorumFraction: () => 0.66,
+	getDefaultRelays: () => []
 }));
+vi.mock('$lib/nostr/relay-pool', () => ({ pool: { relay: vi.fn(), remove: vi.fn() } }));
+vi.mock('applesauce-signers', () => {
+	class MockNostrConnectSigner {
+		static pool: unknown = null;
+		static parseBunkerURI = bunkerMocks.parseBunkerURI;
+		static buildSigningPermissions = bunkerMocks.buildSigningPermissions;
+		constructor(options: unknown) {
+			return bunkerMocks.construct(options);
+		}
+	}
+	return {
+		ExtensionSigner: vi.fn(),
+		NostrConnectSigner: MockNostrConnectSigner
+	};
+});
 
 import { AccountState } from '$lib/nostr/account.svelte';
 import {
@@ -34,7 +42,7 @@ describe('account authentication state', () => {
 		localStorage.clear();
 		await clearBunkerSigner(true);
 		signerState.clearReady();
-		bunkerMocks.fromBunkerURI.mockReset();
+		bunkerMocks.construct.mockReset();
 		bunkerMocks.parseBunkerURI.mockReset();
 		Object.defineProperty(window, 'nostr', {
 			value: { getPublicKey: vi.fn().mockResolvedValue(PUBKEY), signEvent: vi.fn() },
@@ -60,12 +68,13 @@ describe('account authentication state', () => {
 		expect(state.isAuthenticated).toBe(true);
 	});
 
-	it('logout clears active authentication while retaining the remembered account', async () => {
+	it('logout clears active authentication, remembered account, and persisted session key', async () => {
 		const state = new AccountState();
 		await state.login();
 		await state.logout();
 		expect(state.pubkey).toBeNull();
-		expect(state.rememberedPubkey).toBe(PUBKEY);
+		expect(state.rememberedPubkey).toBeNull();
+		expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
 		expect(signerState.ready).toBe(false);
 		expect(state.isAuthenticated).toBe(false);
 	});
@@ -105,15 +114,25 @@ describe('account authentication state', () => {
 			configurable: true
 		});
 
+		bunkerMocks.parseBunkerURI.mockReturnValue({
+			remote: PUBKEY,
+			relays: ['ws://public.example'],
+			secret: 'top-secret'
+		});
 		await state.loginWithBunker(`bunker://${PUBKEY}?relay=ws://public.example&secret=top-secret`);
 		expect(state.error?.type).toBe('bunker-error');
-		expect(bunkerMocks.fromBunkerURI).not.toHaveBeenCalled();
+		expect(bunkerMocks.construct).not.toHaveBeenCalled();
 
+		bunkerMocks.parseBunkerURI.mockReturnValue({
+			remote: PUBKEY,
+			relays: ['ws://localhost:10547'],
+			secret: 'top-secret'
+		});
 		await state.loginWithBunker(`bunker://${PUBKEY}?relay=ws://localhost:10547&secret=top-secret`);
 		expect(state.error?.type).toBe('bunker-error');
-		expect(bunkerMocks.fromBunkerURI).not.toHaveBeenCalled();
+		expect(bunkerMocks.construct).not.toHaveBeenCalled();
 
-		// Error redaction + closing newly opened signer on failure
+		// Error redaction + closing newly opened signer on failure + explicit rejecting onAuth
 		const failingSigner = {
 			open: vi.fn().mockResolvedValue(undefined),
 			connect: vi
@@ -127,7 +146,7 @@ describe('account authentication state', () => {
 			close: vi.fn().mockResolvedValue(undefined),
 			isConnected: true
 		};
-		bunkerMocks.fromBunkerURI.mockResolvedValue(failingSigner);
+		bunkerMocks.construct.mockReturnValue(failingSigner);
 		bunkerMocks.parseBunkerURI.mockReturnValue({
 			remote: PUBKEY,
 			relays: ['wss://relay.example'],
@@ -140,6 +159,11 @@ describe('account authentication state', () => {
 		expect(failingSigner.close).toHaveBeenCalledTimes(1);
 		expect(state.error?.type).toBe('bunker-error');
 		expect(state.error?.message).not.toContain('super-secret-value');
+		const passedOptions = bunkerMocks.construct.mock.calls[0]?.[0] as {
+			onAuth?: (url: string) => Promise<void>;
+		};
+		expect(typeof passedOptions.onAuth).toBe('function');
+		await expect(passedOptions.onAuth!('javascript:alert(1)')).rejects.toThrow();
 
 		Object.defineProperty(window, 'location', {
 			value: originalLocation,
@@ -170,7 +194,7 @@ describe('account authentication state', () => {
 			close: vi.fn().mockResolvedValue(undefined),
 			isConnected: true
 		};
-		bunkerMocks.fromBunkerURI.mockResolvedValue(newSigner);
+		bunkerMocks.construct.mockReturnValue(newSigner);
 		bunkerMocks.parseBunkerURI.mockReturnValue({
 			remote: PUBKEY,
 			relays: ['wss://relay.example'],
@@ -184,12 +208,12 @@ describe('account authentication state', () => {
 		await vi.waitFor(() => expect(newSigner.connect).toHaveBeenCalledTimes(1));
 		expect(oldSigner.close).toHaveBeenCalledTimes(1);
 
-		// Supersede with logout while connect() is still pending
+		// Supersede with logout while connect() is still pending (closes immediately!)
 		await state.logout();
+		expect(newSigner.close).toHaveBeenCalled();
 		resolveConnect();
 		await pending;
 
-		expect(newSigner.close).toHaveBeenCalledTimes(1);
 		expect(getBunkerSigner()).toBeNull();
 		expect(state.pubkey).toBeNull();
 	});

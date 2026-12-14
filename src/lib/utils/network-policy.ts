@@ -56,26 +56,32 @@ function isBlockedIpv6(hostname: string): boolean {
 	const groups = parseIpv6(hostname);
 	if (!groups) return true;
 
-	const first = groups[0];
+	const [first, second] = groups;
 	const isIpv4Mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
 	if (isIpv4Mapped) {
 		return isBlockedIpv4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff]);
 	}
 
-	const isSiitIpv4Translated =
-		groups.slice(0, 4).every((group) => group === 0) && groups[4] === 0xffff && groups[5] === 0;
-	if (isSiitIpv4Translated) return true;
-
+	// Only allow native public global unicast 2000::/3, excluding 6to4 (2002::/16),
+	// IETF protocol assignments (2001:0000::/23, incl. Teredo), and documentation (2001:db8::/32).
+	// This also blocks NAT64 (64:ff9b::/96, 64:ff9b:1::/48), SIIT, ULA, link/site-local, multicast, loopback.
 	return (
-		groups.slice(0, 6).every((group) => group === 0) ||
-		(first & 0xfe00) === 0xfc00 ||
-		(first & 0xffc0) === 0xfe80 ||
-		(first & 0xffc0) === 0xfec0 ||
-		(first & 0xff00) === 0xff00 ||
-		(first === 0x0100 && groups.slice(1, 4).every((group) => group === 0)) ||
-		(first === 0x2001 && groups[1] === 0x0db8)
+		first < 0x2000 ||
+		first > 0x3fff ||
+		first === 0x2002 ||
+		(first === 0x2001 && (second <= 0x01ff || second === 0x0db8))
 	);
 }
+
+const RESERVED_HOSTNAME_SUFFIXES = [
+	'.localhost',
+	'.local',
+	'.internal',
+	'.lan',
+	'.home',
+	'.home.arpa',
+	'.onion'
+] as const;
 
 /** Return true when a hostname resolves syntactically to a local, private, or reserved address. */
 export function isPrivateOrReservedHostname(hostname: string): boolean {
@@ -87,13 +93,15 @@ export function isPrivateOrReservedHostname(hostname: string): boolean {
 	if (!normalized) return true;
 
 	const isIpv6 = normalized.includes(':');
-	const ipv4 = isIpv6 ? null : parseIpv4(normalized);
+	if (isIpv6) return isBlockedIpv6(normalized);
+
+	const ipv4 = parseIpv4(normalized);
+	if (ipv4 !== null) return isBlockedIpv4(ipv4);
+
 	return (
+		!normalized.includes('.') ||
 		normalized === 'localhost' ||
-		normalized.endsWith('.localhost') ||
-		normalized.endsWith('.local') ||
-		(isIpv6 && isBlockedIpv6(normalized)) ||
-		(ipv4 !== null && isBlockedIpv4(ipv4))
+		RESERVED_HOSTNAME_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
 	);
 }
 

@@ -53,6 +53,7 @@ export async function requestP2PKSignatures(
 		throw new PaymentSigningError('Payment signer returned a different number of proofs');
 	}
 
+	const validatedProofs: Proof[] = [];
 	for (let index = 0; index < expectedProofs.length; index++) {
 		const signed = signedProofs[index];
 		if (!signed || typeof signed !== 'object' || !sameProof(expectedProofs[index], signed)) {
@@ -63,7 +64,11 @@ export async function requestP2PKSignatures(
 		if (!hasWitness) {
 			throw new PaymentSigningError('Payment signer returned a proof without a witness');
 		}
+		validatedProofs.push({
+			...expectedProofs[index],
+			witness: structuredClone(witness)
+		});
 	}
 
-	return signedProofs;
+	return validatedProofs;
 }

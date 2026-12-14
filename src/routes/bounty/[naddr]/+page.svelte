@@ -94,8 +94,9 @@
 						class="mx-auto mb-4 flex max-w-5xl flex-wrap items-center justify-between gap-3 border-y border-warning py-3"
 					>
 						<p class="text-sm text-warning">
-							This bounty uses an unknown mint. Verification is paused to protect your network
-							privacy.
+							This bounty uses an unknown mint (<span class="font-mono break-all"
+								>{store.bounty.mintUrl}</span
+							>). Verification is paused to protect your network privacy.
 						</p>
 						<button
 							type="button"

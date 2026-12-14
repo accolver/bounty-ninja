@@ -95,6 +95,16 @@ export function tallyVotes(
 	};
 }
 
+const EMPTY_TALLY: VoteTally = Object.freeze({
+	approveWeight: 0,
+	rejectWeight: 0,
+	quorum: 0,
+	isApproved: false,
+	isRejected: false,
+	isTied: false,
+	quorumPercent: 0
+});
+
 export function deriveConsensus(
 	solutions: readonly Solution[],
 	votes: readonly Vote[],
@@ -103,18 +113,36 @@ export function deriveConsensus(
 	relatedEventsComplete: boolean
 ): ConsensusResult {
 	const tallies = new Map<string, VoteTally>();
-	for (const solution of solutions) {
-		const solutionVotes = votes.filter((vote) => vote.solutionId === solution.id);
-		tallies.set(
-			solution.id,
-			tallyVotes(solutionVotes, new Map(votingPowerByPubkey), totalPledgedSats)
-		);
-	}
-
 	if (!relatedEventsComplete) {
 		return { state: 'incomplete', reason: 'Related event loading is incomplete', tallies };
 	}
-	const approved = solutions.filter((solution) => tallies.get(solution.id)?.isApproved);
+	if (!Number.isSafeInteger(totalPledgedSats) || totalPledgedSats <= 0) {
+		for (const solution of solutions) {
+			tallies.set(solution.id, { ...EMPTY_TALLY });
+		}
+		return { state: 'none', tallies };
+	}
+
+	// Pre-group votes by solutionId in O(V) instead of O(S * V) filtering per solution.
+	const votesBySolution = new Map<string, Vote[]>();
+	for (const vote of votes) {
+		let list = votesBySolution.get(vote.solutionId);
+		if (!list) {
+			list = [];
+			votesBySolution.set(vote.solutionId, list);
+		}
+		list.push(vote);
+	}
+
+	const powerMap = new Map(votingPowerByPubkey);
+	const approved: Solution[] = [];
+	for (const solution of solutions) {
+		const solutionVotes = votesBySolution.get(solution.id) ?? [];
+		const tally = tallyVotes(solutionVotes, powerMap, totalPledgedSats);
+		tallies.set(solution.id, tally);
+		if (tally.isApproved) approved.push(solution);
+	}
+
 	if (approved.length === 0) return { state: 'none', tallies };
 	if (approved.length === 1) return { state: 'unique', winner: approved[0], tallies };
 	return {

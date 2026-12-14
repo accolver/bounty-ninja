@@ -156,11 +156,13 @@
 
 	async function submitRelease() {
 		if (!paymentWritesEnabled || !operation || busy) return;
+		if (!accountState.isAuthenticated || !accountState.pubkey) return;
+		const actingPubkey = accountState.pubkey;
 		busy = true;
 		error = '';
 		try {
 			if (operation.signedEvent) {
-				if (operation.signedEvent.pubkey !== accountState.pubkey) return;
+				if (operation.signedEvent.pubkey !== actingPubkey) return;
 				if (operation.status === 'published') {
 					operation = await paymentJournal.transition(operation.id, 'confirmed');
 				} else {
@@ -169,41 +171,64 @@
 				return;
 			}
 			assertProofClaimAuthorizationAvailable();
-			if (!financialDataComplete || !selectedPledge || !winningSolution?.paymentPubkey) return;
+			const targetPledge = selectedPledge;
+			const targetSolution = winningSolution;
+			const targetPaymentPubkey = targetSolution?.paymentPubkey;
+			if (!financialDataComplete || !targetPledge || !targetSolution || !targetPaymentPubkey)
+				return;
+			if (
+				operation.intent.targetPaymentPubkey &&
+				operation.intent.targetPaymentPubkey.toLowerCase() !== targetPaymentPubkey.toLowerCase()
+			) {
+				throw new Error('Winning solution payment key no longer matches this release operation');
+			}
+
+			const isTargetStillValid = () =>
+				accountState.isAuthenticated &&
+				accountState.pubkey === actingPubkey &&
+				winningSolution?.id === targetSolution.id &&
+				winningSolution?.paymentPubkey === targetPaymentPubkey &&
+				selectedPledge?.id === targetPledge.id;
 
 			const token = operation.recovery?.token ?? payoutToken.trim();
 			const verified = await verifyManualP2PKToken(token, {
-				mintUrl: selectedPledge.mintUrl,
-				amount: selectedPledge.amount,
-				paymentPubkey: winningSolution.paymentPubkey
+				mintUrl: targetPledge.mintUrl,
+				amount: targetPledge.amount,
+				paymentPubkey: targetPaymentPubkey
 			});
+			if (!isTargetStillValid())
+				throw new Error('Consensus or active session changed during verification');
 			if (!verified.valid) throw new Error(verified.error ?? 'Replacement token is invalid');
 			if (operation.status === 'awaiting-wallet') {
 				operation = await paymentJournal.transition(operation.id, 'token-verified', {
 					recovery: { token }
 				});
 			}
-			const source = await verifySourceProofsSpent(
-				selectedPledge.cashuToken,
-				selectedPledge.mintUrl
-			);
+			const source = await verifySourceProofsSpent(targetPledge.cashuToken, targetPledge.mintUrl);
+			if (!isTargetStillValid())
+				throw new Error('Consensus or active session changed during release');
 			if (!source.spent) throw new Error(source.error ?? 'Source proofs are not spent');
 			if (operation.status === 'token-verified') {
 				operation = await paymentJournal.transition(operation.id, 'source-spent');
 			}
 
+			if (!isTargetStillValid() || !selectedPledge) {
+				throw new Error('Consensus or active session changed during release');
+			}
 			const signedEvent = await signEventTemplate(
 				payoutBlueprint({
 					bountyAddress,
-					solutionId: winningSolution.id,
+					solutionId: targetSolution.id,
 					sourcePledgeId: selectedPledge.id,
-					solverPubkey: winningSolution.pubkey,
-					paymentPubkey: winningSolution.paymentPubkey,
+					solverPubkey: targetSolution.pubkey,
+					paymentPubkey: targetPaymentPubkey,
 					amount: selectedPledge.amount,
 					cashuToken: token,
 					mintUrl: selectedPledge.mintUrl
 				})
 			);
+			if (!isTargetStillValid())
+				throw new Error('Consensus or active session changed during signing');
 			operation = await paymentJournal.transition(operation.id, 'event-signed', { signedEvent });
 			await publishRecorded(operation);
 		} catch (cause) {

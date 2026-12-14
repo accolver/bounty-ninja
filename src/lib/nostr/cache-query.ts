@@ -5,7 +5,7 @@ import { loadCachedEvents } from './cache';
 import { pool } from './relay-pool';
 import { ingestEventsFrom } from './event-ingestion';
 import { onlyEvents } from 'applesauce-relay';
-import { onlyValidEvents } from './valid-events';
+import { onlyBoundedMatchingEvents } from './valid-events';
 import { getDefaultRelays } from '$lib/utils/env';
 import { hashFilters, isQueryFresh, recordQueryFetch } from './cache-meta';
 
@@ -115,7 +115,7 @@ export class CachedQuery {
 							if (message === 'EOSE') relayResponded = true;
 						}),
 						onlyEvents(),
-						onlyValidEvents(),
+						onlyBoundedMatchingEvents(this.#filters),
 						ingestEventsFrom('relay')
 					)
 					.subscribe({

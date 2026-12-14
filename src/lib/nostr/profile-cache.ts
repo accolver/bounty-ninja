@@ -4,9 +4,9 @@ import { loadCachedEvents } from './cache';
 import { pool } from './relay-pool';
 import { ingestEventsFrom } from './event-ingestion';
 import { onlyEvents } from 'applesauce-relay';
-import { onlyValidEvents } from './valid-events';
+import { onlyBoundedMatchingEvents } from './valid-events';
 import { getDefaultRelays } from '$lib/utils/env';
-import type { Subscription } from 'rxjs';
+import { takeWhile, type Subscription } from 'rxjs';
 
 /** Parsed Kind 0 content */
 export interface ProfileContent {
@@ -29,22 +29,34 @@ export interface CachedProfile {
 
 const MAX_PROFILES = 500;
 const MAX_BATCH_AUTHORS = 100;
+const MAX_BATCH_QUEUE_SIZE = MAX_PROFILES;
+const MAX_CONCURRENT_CHUNKS = 3;
+const L2_COALESCE_MS = 16;
 const FRESH_MS = 15 * 60 * 1000; // 15 min
 
 /** LRU map: pubkey → CachedProfile. Oldest entries evicted when over MAX_PROFILES. */
 const profileMap = new Map<string, CachedProfile>();
 
-/** Track in-flight revalidation to avoid duplicates */
-const revalidating = new Set<string>();
+/** Track in-flight relay fetch/revalidation to avoid duplicates */
 const loadingFromRelays = new Set<string>();
 
 /** Track active subscriptions and generation so clearProfileCache cancels in-flight work */
 let cacheGeneration = 0;
 const activeCleanups = new Set<() => void>();
 
-/** Track in-flight batch loads */
+/** Track in-flight L3 relay batch queue (bounded) */
 let batchTimer: ReturnType<typeof setTimeout> | null = null;
 const batchQueue = new Set<string>();
+
+/** Track in-flight L2 IndexedDB lookup coalescing (bounded & deduplicated) */
+interface PendingL2Entry {
+	promise: Promise<CachedProfile | null>;
+	resolve: (value: CachedProfile | null) => void;
+	cancelled: boolean;
+}
+let l2BatchTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingL2 = new Map<string, PendingL2Entry>();
+const queuedL2Pubkeys = new Set<string>();
 
 function parseProfileContent(content: string): ProfileContent {
 	try {
@@ -82,7 +94,7 @@ function addToLRU(pubkey: string, entry: CachedProfile): void {
 
 /**
  * Get a cached profile immediately. Returns null if not in cache.
- * Triggers background revalidation if stale (>15 min).
+ * Triggers bounded, coalesced background revalidation if stale (>15 min).
  * Also checks EventStore (L1) before returning null.
  */
 export function getCachedProfile(pubkey: string): CachedProfile | null {
@@ -94,8 +106,8 @@ export function getCachedProfile(pubkey: string): CachedProfile | null {
 		profileMap.set(pubkey, cached);
 
 		const age = Date.now() - cached.fetchedAt;
-		if (age > FRESH_MS && !revalidating.has(pubkey)) {
-			revalidateProfile(pubkey);
+		if (age > FRESH_MS && !loadingFromRelays.has(pubkey)) {
+			queueBatchLoad(pubkey);
 		}
 		return cached;
 	}
@@ -109,109 +121,117 @@ export function getCachedProfile(pubkey: string): CachedProfile | null {
 			fetchedAt: Date.now() - FRESH_MS - 1 // Mark as needing revalidation
 		};
 		addToLRU(pubkey, entry);
-		revalidateProfile(pubkey);
+		queueBatchLoad(pubkey);
 		return entry;
 	}
 
 	return null;
 }
 
+async function flushL2Batch(): Promise<void> {
+	l2BatchTimer = null;
+	const pubkeys = [...queuedL2Pubkeys].slice(0, MAX_BATCH_AUTHORS);
+	for (const pk of pubkeys) queuedL2Pubkeys.delete(pk);
+	if (queuedL2Pubkeys.size > 0 && !l2BatchTimer) {
+		l2BatchTimer = setTimeout(() => void flushL2Batch(), L2_COALESCE_MS);
+	}
+	if (pubkeys.length === 0) return;
+
+	const generation = cacheGeneration;
+	try {
+		await loadCachedEvents([{ kinds: [0], authors: pubkeys }]);
+	} catch {
+		// Fall through to relay batch load when IDB fails
+	}
+
+	for (const pk of pubkeys) {
+		const pending = pendingL2.get(pk);
+		pendingL2.delete(pk);
+		if (generation !== cacheGeneration || pending?.cancelled) {
+			pending?.resolve(null);
+			continue;
+		}
+		const event = eventStore.getReplaceable(0, pk);
+		if (event && event.kind === 0 && event.pubkey === pk) {
+			const entry: CachedProfile = {
+				event,
+				parsed: parseProfileContent(event.content),
+				fetchedAt: Date.now() - FRESH_MS - 1 // needs revalidation
+			};
+			addToLRU(pk, entry);
+			queueBatchLoad(pk);
+			pending?.resolve(entry);
+		} else {
+			queueBatchLoad(pk);
+			pending?.resolve(null);
+		}
+	}
+}
+
 /**
- * Load a profile with cache-first semantics.
+ * Load a profile with cache-first semantics and coalesced, deduplicated L2 IndexedDB lookups.
  * 1. Return cached immediately if available
- * 2. Load from IndexedDB (L2) into EventStore
- * 3. Fetch from relays (L3) if stale or missing
- *
- * Returns the cached profile or null. The EventStore subscription
- * in calling code will update reactively when relay data arrives.
+ * 2. Coalesce and batch IndexedDB (L2) lookups into EventStore
+ * 3. Queue bounded batch relay fetch (L3) if stale or missing
  */
-export async function loadProfile(pubkey: string): Promise<CachedProfile | null> {
+export async function loadProfile(
+	pubkey: string,
+	signal?: AbortSignal
+): Promise<CachedProfile | null> {
+	if (signal?.aborted) return null;
 	const cached = getCachedProfile(pubkey);
 	if (cached) {
-		const age = Date.now() - cached.fetchedAt;
-		if (age < FRESH_MS) return cached;
-		// Stale — revalidation already triggered by getCachedProfile
 		return cached;
 	}
 
-	// L2: Try IndexedDB
-	await loadCachedEvents([{ kinds: [0], authors: [pubkey] }]);
-
-	// Check EventStore again after IDB load
-	const event = eventStore.getReplaceable(0, pubkey);
-	if (event) {
-		const entry: CachedProfile = {
-			event,
-			parsed: parseProfileContent(event.content),
-			fetchedAt: Date.now() - FRESH_MS - 1 // needs revalidation
-		};
-		addToLRU(pubkey, entry);
-		revalidateProfile(pubkey);
-		return entry;
+	// Coalesce concurrent L2 lookups for the same pubkey
+	const existing = pendingL2.get(pubkey);
+	if (existing) {
+		return existing.promise;
 	}
 
-	// L3: Queue for batch relay fetch
-	queueBatchLoad(pubkey);
-	return null;
+	// Enforce upper bound on queued L2 lookups so hostile feeds cannot saturate IDB
+	if (pendingL2.size >= MAX_BATCH_QUEUE_SIZE) {
+		queueBatchLoad(pubkey);
+		return null;
+	}
+
+	let resolveFn!: (value: CachedProfile | null) => void;
+	const promise = new Promise<CachedProfile | null>((resolve) => {
+		resolveFn = resolve;
+	});
+	const entry: PendingL2Entry = { promise, resolve: resolveFn, cancelled: false };
+	pendingL2.set(pubkey, entry);
+	queuedL2Pubkeys.add(pubkey);
+
+	if (signal) {
+		signal.addEventListener(
+			'abort',
+			() => {
+				entry.cancelled = true;
+				queuedL2Pubkeys.delete(pubkey);
+				if (pendingL2.get(pubkey) === entry) {
+					pendingL2.delete(pubkey);
+					entry.resolve(null);
+				}
+			},
+			{ once: true }
+		);
+	}
+
+	if (!l2BatchTimer) {
+		l2BatchTimer = setTimeout(() => void flushL2Batch(), L2_COALESCE_MS);
+	}
+
+	return promise;
 }
 
 /**
- * Background revalidation: fetch fresh Kind 0 from relays.
- */
-function revalidateProfile(pubkey: string): void {
-	if (revalidating.has(pubkey)) return;
-	revalidating.add(pubkey);
-
-	const generation = cacheGeneration;
-	const filter = { kinds: [0 as number], authors: [pubkey] };
-	const relayUrls = getDefaultRelays();
-	const subs: Subscription[] = [];
-
-	for (const url of relayUrls) {
-		try {
-			const sub = pool
-				.relay(url)
-				.subscription(filter)
-				.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('profile'))
-				.subscribe({
-					next: (event: NostrEvent) => {
-						if (generation !== cacheGeneration) return;
-						if (event.kind !== 0 || event.pubkey !== pubkey) return;
-						const existing = profileMap.get(pubkey);
-						if (!shouldReplaceCachedProfile(existing, event)) return;
-						const entry: CachedProfile = {
-							event,
-							parsed: parseProfileContent(event.content),
-							fetchedAt: Date.now()
-						};
-						addToLRU(pubkey, entry);
-					},
-					error: () => {}
-				});
-			subs.push(sub);
-		} catch {
-			// skip unreachable relay
-		}
-	}
-
-	const cleanup = () => {
-		clearTimeout(timer);
-		activeCleanups.delete(cleanup);
-		for (const sub of subs) sub.unsubscribe();
-		revalidating.delete(pubkey);
-	};
-
-	// Clean up after timeout
-	const timer = setTimeout(cleanup, 10_000);
-	activeCleanups.add(cleanup);
-}
-
-/**
- * Queue a pubkey for batch loading. Coalesces multiple calls within 50ms
- * into a single REQ filter.
+ * Queue a pubkey for bounded batch loading / revalidation. Coalesces calls within 50ms.
  */
 function queueBatchLoad(pubkey: string): void {
 	if (loadingFromRelays.has(pubkey)) return;
+	if (!batchQueue.has(pubkey) && batchQueue.size >= MAX_BATCH_QUEUE_SIZE) return;
 	batchQueue.add(pubkey);
 	if (batchTimer) return;
 	batchTimer = setTimeout(() => {
@@ -226,14 +246,14 @@ function queueBatchLoad(pubkey: string): void {
 
 /**
  * Batch-load profiles efficiently.
- * Groups pubkeys into a single REQ filter instead of N individual subscriptions.
+ * Groups pubkeys into bounded REQ chunks instead of N individual subscriptions.
  */
 export function batchLoadProfiles(pubkeys: string[]): { unsubscribe(): void } {
 	if (pubkeys.length === 0) return { unsubscribe() {} };
 
 	// Filter out already-fresh profiles
 	const needed = pubkeys.filter((pk) => {
-		if (loadingFromRelays.has(pk) || revalidating.has(pk)) return false;
+		if (loadingFromRelays.has(pk)) return false;
 		const cached = profileMap.get(pk);
 		if (!cached) return true;
 		return Date.now() - cached.fetchedAt > FRESH_MS;
@@ -245,61 +265,119 @@ export function batchLoadProfiles(pubkeys: string[]): { unsubscribe(): void } {
 }
 
 function executeBatchLoad(pubkeys: string[]): { unsubscribe(): void } {
-	const needed = [...new Set(pubkeys)].filter(
-		(pubkey) => !loadingFromRelays.has(pubkey) && !revalidating.has(pubkey)
-	);
+	const needed = [...new Set(pubkeys)]
+		.filter((pubkey) => !loadingFromRelays.has(pubkey))
+		.slice(0, MAX_BATCH_QUEUE_SIZE);
 	if (needed.length === 0) return { unsubscribe() {} };
 	const neededSet = new Set(needed);
 	for (const pubkey of needed) loadingFromRelays.add(pubkey);
 
 	const generation = cacheGeneration;
 	const relayUrls = getDefaultRelays();
-	const subs: Subscription[] = [];
-
+	const chunks: string[][] = [];
 	for (let offset = 0; offset < needed.length; offset += MAX_BATCH_AUTHORS) {
-		const chunk = needed.slice(offset, offset + MAX_BATCH_AUTHORS);
-		const filter = { kinds: [0 as number], authors: chunk };
-		for (const url of relayUrls) {
-			try {
-				const sub = pool
-					.relay(url)
-					.subscription(filter)
-					.pipe(onlyEvents(), onlyValidEvents(), ingestEventsFrom('profile'))
-					.subscribe({
-						next: (event: NostrEvent) => {
-							if (generation !== cacheGeneration) return;
-							if (event.kind !== 0 || !neededSet.has(event.pubkey)) return;
-							const existing = profileMap.get(event.pubkey);
-							if (!shouldReplaceCachedProfile(existing, event)) return;
-							const entry: CachedProfile = {
-								event,
-								parsed: parseProfileContent(event.content),
-								fetchedAt: Date.now()
-							};
-							addToLRU(event.pubkey, entry);
-						},
-						error: () => {}
-					});
-				subs.push(sub);
-			} catch {
-				// skip
-			}
-		}
+		chunks.push(needed.slice(offset, offset + MAX_BATCH_AUTHORS));
 	}
 
-	const cleanup = () => {
-		clearTimeout(timer);
-		activeCleanups.delete(cleanup);
-		for (const sub of subs) sub.unsubscribe();
+	const activeSubs = new Set<Subscription>();
+	const timers = new Set<ReturnType<typeof setTimeout>>();
+	let disposed = false;
+	let nextChunkIndex = 0;
+	let runningChunks = 0;
+
+	const finishAll = () => {
+		if (disposed) return;
+		disposed = true;
+		activeCleanups.delete(finishAll);
+		for (const timer of timers) clearTimeout(timer);
+		timers.clear();
+		for (const sub of activeSubs) sub.unsubscribe();
+		activeSubs.clear();
 		for (const pubkey of needed) loadingFromRelays.delete(pubkey);
 	};
 
-	// Auto-cleanup after 15s
-	const timer = setTimeout(cleanup, 15_000);
-	activeCleanups.add(cleanup);
+	const launchNextChunk = () => {
+		while (!disposed && runningChunks < MAX_CONCURRENT_CHUNKS && nextChunkIndex < chunks.length) {
+			const chunk = chunks[nextChunkIndex++];
+			runningChunks++;
+			const filter = { kinds: [0 as number], authors: chunk };
+			const chunkSubs: Subscription[] = [];
+			let remainingRelays = 0;
+			let chunkFinished = false;
+
+			const finishChunk = () => {
+				if (chunkFinished) return;
+				chunkFinished = true;
+				clearTimeout(chunkTimer);
+				timers.delete(chunkTimer);
+				for (const sub of chunkSubs) {
+					sub.unsubscribe();
+					activeSubs.delete(sub);
+				}
+				runningChunks = Math.max(0, runningChunks - 1);
+				if (disposed) return;
+				if (nextChunkIndex < chunks.length) {
+					launchNextChunk();
+				} else if (runningChunks === 0) {
+					finishAll();
+				}
+			};
+
+			const chunkTimer = setTimeout(finishChunk, 10_000);
+			timers.add(chunkTimer);
+
+			for (const url of relayUrls) {
+				try {
+					remainingRelays++;
+					const sub = pool
+						.relay(url)
+						.subscription(filter)
+						.pipe(
+							takeWhile((message) => message !== 'EOSE'),
+							onlyEvents(),
+							onlyBoundedMatchingEvents(filter, { maxEvents: chunk.length * 4 }),
+							ingestEventsFrom('profile')
+						)
+						.subscribe({
+							next: (event: NostrEvent) => {
+								if (disposed || generation !== cacheGeneration) return;
+								if (event.kind !== 0 || !neededSet.has(event.pubkey)) return;
+								const existing = profileMap.get(event.pubkey);
+								if (!shouldReplaceCachedProfile(existing, event)) return;
+								const entry: CachedProfile = {
+									event,
+									parsed: parseProfileContent(event.content),
+									fetchedAt: Date.now()
+								};
+								addToLRU(event.pubkey, entry);
+							},
+							error: () => {
+								remainingRelays--;
+								if (remainingRelays <= 0) finishChunk();
+							},
+							complete: () => {
+								remainingRelays--;
+								if (remainingRelays <= 0) finishChunk();
+							}
+						});
+					chunkSubs.push(sub);
+					activeSubs.add(sub);
+				} catch {
+					remainingRelays--;
+				}
+			}
+
+			if (remainingRelays <= 0) {
+				finishChunk();
+			}
+		}
+	};
+
+	activeCleanups.add(finishAll);
+	launchNextChunk();
 
 	return {
-		unsubscribe: cleanup
+		unsubscribe: finishAll
 	};
 }
 
@@ -337,13 +415,22 @@ export function clearProfileCache(): void {
 	}
 	activeCleanups.clear();
 	profileMap.clear();
-	revalidating.clear();
 	loadingFromRelays.clear();
 	batchQueue.clear();
 	if (batchTimer) {
 		clearTimeout(batchTimer);
 		batchTimer = null;
 	}
+	if (l2BatchTimer) {
+		clearTimeout(l2BatchTimer);
+		l2BatchTimer = null;
+	}
+	queuedL2Pubkeys.clear();
+	for (const entry of pendingL2.values()) {
+		entry.cancelled = true;
+		entry.resolve(null);
+	}
+	pendingL2.clear();
 }
 
 /**
